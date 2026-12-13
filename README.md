@@ -71,6 +71,89 @@ Setelah flash, ambil bukti dekripsi dengan:
 adb pull /tmp/crypto-diag.log
 ```
 
+## Partisi mi_ext (HyperOS)
+
+`mi_ext` sering disalahpahami sebagai partisi fisik. Di HyperOS 3
+(`OS3.0.305.0.WOGMIXM`) **tidak ada** `images/mi_ext.img`; `flash_all.sh`
+hanya menulis `super`. Dari payload OTA, `mi_ext` muncul sebagai partisi
+logical di grup `super`, bersama `system`, `system_ext`, `vendor`, `product`,
+`vendor_dlkm`, dan `odm_dlkm`.
+
+| Properti | Nilai |
+| --- | --- |
+| Jenis | logical di dalam `super`, slotted (`mi_ext_a` / `mi_ext_b`) |
+| Filesystem | `ext4` (sebagian build `erofs`) |
+| AVB | `avb=vbmeta` (diverifikasi lewat `vbmeta`) |
+| Mount HyperOS | `/mnt/vendor/mi_ext`, lalu bind ke `/mi_ext` |
+| Fungsi | lowerdir overlay untuk `/product/{app,priv-app,overlay,framework,lib,lib64,bin,media,opcust}` |
+
+Kalau partisi ini hilang atau isinya tidak cocok, HyperOS masih boot tetapi
+overlay Xiaomi hilang: aplikasi sistem dan priv-app bisa force close.
+
+### Kenapa sebelumnya tidak bisa di-mount
+
+TWRP menurunkan nama partisi logical dari **mount point**
+(`TWPartitionManager::Get_Bare_Partition_Name`). Entri fstab lama memakai
+`/mnt/vendor/mi_ext`, sehingga TWRP mencari partisi bernama
+`mnt/vendor/mi_ext_a` — tidak ada di metadata super. `Prepare_Super_Volume`
+gagal, lalu partisi dibuang dari daftar (`goto clear`). Efeknya: `mi_ext`
+tidak muncul di menu Mount, tidak bisa di-backup, dan tidak bisa jadi target
+*Install Image*. Entri `/mi_ext_image` yang menunjuk `/dev/block/mapper/mi_ext`
+hanya bekerja kalau node mapper sudah dibuat lebih dulu.
+
+### Perbaikan
+
+| File | Perubahan |
+| --- | --- |
+| `recovery.fstab` | mount point `mi_ext` → `/mi_ext`, tetap `logical,slotselect,avb=vbmeta` |
+| `twrp.flags` | entri `/mi_ext` (`logical;slotselect;backup=1`) untuk mount; `/mi_ext_image` tetap jadi target *Install Image* |
+| `init.recovery.mt6789.rc` | service `mi_ext_boot` (symlink `by-name/mi_ext`) |
+| `system/bin/mi_ext-tool.sh` | tool status / mount / backup / flash |
+| `mi_ext/patch_image_mi_ext.py` | patch image hasil build langsung di ramdisk (tanpa build ulang) |
+
+Semua diterapkan otomatis oleh `mi_ext/apply_mi_ext_fix.sh`, dipanggil
+workflow TWRP & OrangeFox dan `build_twrp_tanzanite.sh`.
+
+### Patch image hasil build (tanpa build ulang)
+
+Kalau hanya ingin memperbaiki image yang sudah ada (mis. hasil release CI),
+jangan menimpa `init.recovery.mt6789.rc` dengan versi device tree: image hasil
+build sudah berisi tambahan dari workflow (battfix, crypto A17,
+`crypto-hal-start`, `pstore-dump`, flashlight). Timpa file = service itu hilang.
+
+`mi_ext/patch_image_mi_ext.py` mengedit isi ramdisk secara **in-place**:
+
+```bash
+python3 mi_ext/patch_image_mi_ext.py \
+    --img vendor_boot_twrp_tanzanite.img \
+    --out vendor_boot_twrp_tanzanite_mi_ext.img
+```
+
+Yang diubah hanya: `recovery.fstab`, `twrp.flags`, append service
+`mi_ext_boot` di init rc, dan tambah `system/bin/mi_ext-tool.sh`. Semua entri
+lain (termasuk tema, branding, dan service CI) dibiarkan apa adanya.
+
+### Pemakaian di recovery
+
+```
+mi_ext-tool.sh status              # ada/tidak, device, ukuran, fs
+mi_ext-tool.sh mount               # mount ke /mi_ext (ro)
+mi_ext-tool.sh backup /sdcard/mi_ext.img
+mi_ext-tool.sh flash /sdcard/mi_ext.img
+```
+
+### Urutan flashing yang benar
+
+| Dari → ke | Langkah |
+| --- | --- |
+| HyperOS → AOSP | flash ROM AOSP seperti biasa (super baru tidak punya `mi_ext`; entri otomatis hilang, ini normal) |
+| AOSP → HyperOS | **Install Image → Super** (`images/super.img`), reboot recovery, baru flash `boot`/`vendor_boot`/`vbmeta`/`dtbo` HyperOS |
+| Ganti versi HyperOS | sama: `super.img` dulu, karena ukuran `mi_ext` ikut berubah di metadata |
+
+`mi_ext.img` **tidak bisa** di-flash sendirian kalau partisinya belum ada di
+super — ukuran partisi logical hanya berubah lewat `super.img`. Tool ini akan
+menolak dengan pesan yang jelas, bukan gagal diam-diam.
+
 ## Penyesuaian baterai
 
 Recovery menyertakan `battfixd`, yang menghitung perkiraan SOC dari tegangan dan arus baterai, menampilkan nilainya di recovery, serta menyiapkan seed RTC untuk boot Android berikutnya. Perubahan ini ditujukan untuk kasus persentase baterai meloncat setelah reboot dari recovery.

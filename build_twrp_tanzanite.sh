@@ -357,6 +357,16 @@ fi
 
 echo "Source sync complete!"
 
+# ==================== STEP 4b: Patch device tree (mi_ext) ====================
+# mi_ext adalah partisi logical di dalam super (mi_ext_a/_b), bukan partisi
+# fisik: ROM fastboot HyperOS tidak punya images/mi_ext.img dan flash_all.sh
+# hanya menulis `super`. TWRP memakai MOUNT POINT sebagai nama partisi
+# logical, jadi "/mnt/vendor/mi_ext" -> "mnt/vendor/mi_ext_a" -> gagal map.
+# Patch memindahkannya ke /mi_ext dan menambah tool mi_ext-tool.sh.
+echo ""
+echo "[4b/7] Patching device tree for mi_ext (HyperOS)..."
+bash "${SCRIPT_DIR}/mi_ext/apply_mi_ext_fix.sh" "${BUILD_DIR}/device/xiaomi/tanzanite"
+
 # ==================== STEP 5: Setup Build Environment ====================
 echo ""
 echo "[5/7] Setting up build environment..."
