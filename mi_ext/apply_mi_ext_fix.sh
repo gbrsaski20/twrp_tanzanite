@@ -48,7 +48,7 @@ mi_ext          /mi_ext                     erofs      ro      wait,slotselect,a
 # <<< mi_ext fix
 """
 # buang blok lama (termasuk blok hasil patch sebelumnya)
-src = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n", "", src, flags=re.S)
+src = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n\n?", "", src, flags=re.S)
 # buang baris mi_ext lama apa pun mount point-nya
 src = "\n".join(l for l in src.splitlines() if not re.match(r"^mi_ext\s", l)) + "\n"
 # sisipkan sebelum bagian Userdata
@@ -85,7 +85,7 @@ entry = """# >>> mi_ext fix (HyperOS)
 # <<< mi_ext fix
 """
 # hapus blok patch lama
-src = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n", "", src, flags=re.S)
+src = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n\n?", "", src, flags=re.S)
 idx = src.find("# Images")
 if idx == -1:
     src = src.rstrip("\n") + "\n\n" + entry

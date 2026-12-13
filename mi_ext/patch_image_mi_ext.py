@@ -71,7 +71,7 @@ on boot
 
 
 def patch_fstab(text):
-    text = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n", "", text, flags=re.S)
+    text = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n\n?", "", text, flags=re.S)
     text = "\n".join(l for l in text.splitlines() if not re.match(r"^mi_ext\s", l)) + "\n"
     idx = text.find("# Userdata")
     if idx == -1:
@@ -82,7 +82,7 @@ def patch_fstab(text):
 def patch_flags(text):
     if "/mi_ext " in text and "mi_ext fix" in text:
         return text
-    text = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n", "", text, flags=re.S)
+    text = re.sub(r"# >>> mi_ext fix.*?# <<< mi_ext fix\n\n?", "", text, flags=re.S)
     idx = text.find("# Images")
     if idx == -1:
         return text.rstrip("\n") + "\n\n" + FLAGS_BLOCK

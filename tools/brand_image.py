@@ -241,6 +241,70 @@ def patch_ofox(entries, args):
 
 
 # ------------------------------------------------------------------ main -----
+def apply_mi_ext(entries):
+    """Terapkan fix partisi mi_ext (HyperOS) ke entri ramdisk.
+
+    Build dari upstream device tree belum membawa perbaikan ini, jadi image
+    hasil build masih memakai mount point /mnt/vendor/mi_ext. TWRP memakai
+    mount point sebagai nama partisi logical (Get_Bare_Partition_Name),
+    sehingga partisi "mnt/vendor/mi_ext_a" tidak ditemukan dan mi_ext
+    dibuang dari daftar: tidak bisa mount, backup, atau flash.
+
+    Dijalankan di sini karena langkah ini sudah membongkar dan merakit ulang
+    fragmen recovery, dan dipakai oleh workflow TWRP maupun OrangeFox.
+    Idempoten: kalau device tree sudah dipatch, tidak ada yang berubah.
+    """
+    src = os.path.join(REPO, "mi_ext")
+    if not os.path.isdir(src):
+        return ["mi_ext  : mi_ext/ tidak ada, dilewati"]
+    sys.path.insert(0, src)
+    try:
+        import patch_image_mi_ext as mi
+    except Exception as exc:  # noqa: BLE001
+        return ["mi_ext  : patcher tidak bisa dipakai (%s), dilewati" % exc]
+
+    idx = {e["name"]: e for e in entries}
+    fstab = idx.get(mi.FSTAB)
+    if fstab is None or b"mi_ext" not in fstab["body"]:
+        return ["mi_ext  : tidak relevan (image tanpa entri mi_ext)"]
+
+    log = []
+    for name, fn in ((mi.FSTAB, mi.patch_fstab),
+                     (mi.FLAGS, mi.patch_flags),
+                     (mi.INITRC, mi.patch_init)):
+        e = idx.get(name)
+        if e is None:
+            log.append("mi_ext  : %-26s tidak ada, dilewati" % name)
+            continue
+        old = e["body"].decode("utf-8", "replace")
+        new = fn(old).replace("\r\n", "\n")
+        if new == old:
+            log.append("mi_ext  : %-26s sudah dipatch" % name)
+            continue
+        e["body"] = new.encode()
+        e["vals"][6] = len(e["body"])
+        log.append("mi_ext  : %-26s %d -> %d byte" % (name, len(old), len(new)))
+
+    tool = os.path.join(src, "mi_ext-tool.sh")
+    if not os.path.exists(tool):
+        log.append("mi_ext  : mi_ext-tool.sh tidak ada, dilewati")
+        return log
+    body = open(tool, "rb").read()
+    e = idx.get(mi.TOOL)
+    if e is None:
+        e = {"name": mi.TOOL, "body": body,
+             "vals": [0, 0o100755, 0, 0, 1, 0, len(body), 0, 0, 0, 0,
+                      len(mi.TOOL) + 1, 0]}
+        entries.insert(len(entries) - 1, e)  # sebelum TRAILER!!!
+        log.append("mi_ext  : tambah %s (%d byte)" % (mi.TOOL, len(body)))
+    else:
+        e["body"] = body
+        e["vals"][1] = 0o100755
+        e["vals"][6] = len(body)
+        log.append("mi_ext  : ganti %s (%d byte)" % (mi.TOOL, len(body)))
+    return log
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", required=True)
@@ -288,6 +352,8 @@ def main():
         log = patch_twrp(entries, args)
     else:
         raise SystemExit("tema twres tidak dikenali (bukan TWRP/OrangeFox)")
+
+    log += apply_mi_ext(entries)
 
     print("image   : %s (%s)" % (args.image, flavour))
     for l in log:
