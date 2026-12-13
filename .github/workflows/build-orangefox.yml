@@ -393,6 +393,32 @@ jobs:
           ls -l "$DT/recovery/root/system/bin/crypto-diag.sh" "$DT/recovery/root/system/bin/format-data.sh"
 
       # ------------------------------------------------------------------
+      # STEP 5.45b: Patch device tree (mi_ext HyperOS).
+      #
+      # mi_ext BUKAN partisi fisik. Di HyperOS 3 (OS3.0.305.0.WOGMIXM)
+      # images/ tidak punya mi_ext.img dan flash_all.sh hanya menulis `super`:
+      # mi_ext adalah partisi logical di dalam super (mi_ext_a / mi_ext_b).
+      #
+      # TWRP menurunkan nama partisi logical dari MOUNT POINT
+      # (Get_Bare_Partition_Name). Entri fstab "/mnt/vendor/mi_ext" membuat
+      # TWRP mencari "mnt/vendor/mi_ext_a" -> mapping gagal -> partisi
+      # dibuang dari daftar -> mi_ext tidak bisa di-mount, di-backup, atau
+      # di-flash. Patch ini memindahkan mount point ke /mi_ext (sama dengan
+      # bind mount HyperOS) dan menambah entri twrp.flags + tool diagnostik.
+      # ------------------------------------------------------------------
+      - name: Patch device tree (mi_ext HyperOS)
+        run: |
+          set -e
+          DT=fox/device/xiaomi/tanzanite
+          bash mi_ext/apply_mi_ext_fix.sh "$DT"
+
+          echo "=== verifikasi mi_ext ==="
+          grep -n 'mi_ext' "$DT/recovery/root/system/etc/recovery.fstab"
+          grep -n 'mi_ext' "$DT/recovery/root/system/etc/twrp.flags"
+          grep -n 'mi_ext_boot' "$DT/recovery/root/init.recovery.mt6789.rc"
+          sh -n "$DT/recovery/root/system/bin/mi_ext-tool.sh" && echo "mi_ext-tool.sh syntax: OK"
+
+      # ------------------------------------------------------------------
       # STEP 5.45: Verifikasi wiring init kripto.
       #
       # Menangkap bug kelas "start <service>" yang menunjuk service yang tidak
