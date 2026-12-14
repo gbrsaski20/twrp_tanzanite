@@ -342,6 +342,41 @@ Cek sendiri:
 
 Alat menerima `boot.img`, kernel `Image` mentah, atau zip AnyKernel3.
 
+### Varian image GKI/SuSFS (eksperimen)
+
+Karena modul ramdisk (5.10.226/209/247) pasti ditolak Scarlet (5.10.276 +
+SUSFS + CFI skip + Clang 24), varian image dibuat supaya **tidak memaksa**
+modul itu saat init:
+
+```bash
+python3 tools/patch_susfs_gki.py \
+    --img vendor_boot_twrp_tanzanite_mi_ext.img \
+    --out vendor_boot_twrp_tanzanite_gki.img
+```
+
+Yang diubah hanya 2 file (in-place, aman/idempoten):
+
+| File | Perubahan |
+| --- | --- |
+| `system/bin/load-touch-module.sh` | Cek `vermagic` modul vs `uname -r`. Kalau **tidak cocok** (kernel GKI custom), jangan insmod modul ramdisk — ambil modul touch dari `/vendor/lib/modules` ROM yang sudah cocok kernelnya. Kalau cocok, perilaku sama seperti sebelumnya. |
+| `init.recovery.mt6789.rc` | Tambah service `susfs_gki_boot` (panggil loader di atas saat `on boot`). |
+
+`modules.load` / `modules.load.recovery` **sengaja dibiarkan** — dipakai
+first-stage init; mengosongkannya merusak boot dengan kernel stok.
+
+**Status: belum terverifikasi di perangkat.** Ini menghilangkan satu penyebab
+(modul ramdisk dipaksa), bukan jaminan. Scarlet juga punya
+`CONFIG_KSU_SUSFS_SPOOF_UNAME=y`, jadi `uname()` saat runtime bisa berbeda dari
+banner kernel — itu sebabnya pengecekan yang benar tetap dari log pstore:
+
+1. flash kernel Scarlet, coba boot recovery (gagal), matikan paksa;
+2. flash `boot.img` stok, boot recovery;
+3. `adb pull /tmp/pstore.log` — cari `disagrees about version of symbol`,
+   `version magic`, atau panic driver.
+
+Tanpa log itu saya tidak bisa memastikan apakah satu-satunya hambatan modul
+atau ada hook SuSFS lain yang perlu ditangani.
+
 ### Root tanpa merusak KMI
 
 Kalau butuh root tapi tetap mau recovery jalan: pakai kernel **vanilla**
