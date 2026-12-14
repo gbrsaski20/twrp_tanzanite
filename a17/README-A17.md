@@ -309,6 +309,39 @@ berbeda; ditambah CFI skip-check dan daftar simbol yang tidak di-trim, modul
 A17 pasti ditolak. Jadi ini bukan soal "GKI atau bukan", tapi soal build-nya
 KMI-compliant atau tidak.
 
+### Kasus nyata: Scarlet Kernel (GKI, 5.10.276, SuSFS)
+
+Contoh yang dibawa ke `tools/check_kernel_compat.sh`:
+`5.10.276-Scarlet-KSUN.zip` dari @VoidPrjct.
+
+| Yang dicek | Hasil |
+| --- | --- |
+| Zip AnyKernel | `BLOCK=boot`, `do.modules=0` — **tidak menyertakan modul .ko** |
+| Isi `modules/` | hanya `placeholder` (nol modul) |
+| Versi kernel | `5.10.276-Scarlet`, Neutron Clang 24, KSU-Next + SuSFS v2.4.0 |
+| Modul di recovery | `5.10.226` (212), `5.10.209` (2), `5.10.247-rc1-Rama982-KSFS` (1) |
+| `CONFIG_CFI_FORCE_SKIP_CHECK` | `y` — mengubah ABI |
+| `CONFIG_SHADOW_CALL_STACK` | `y` — mengubah ABI |
+| `CONFIG_CLANG_VERSION` | `240000` — genksyms/CRC simbol beda |
+| `CONFIG_KSU_SUSFS` | `y` — kernel di-patch |
+| Kesimpulan | **modul recovery ditolak, recovery tidak boot** |
+
+Ini GKI generik, bukan build khusus tanzanite — jadi modul vendor MT6789
+(layar/touch/storage) tetap harus dari ROM, dan Scarlet tidak menyediakannya.
+Karena versi kernel dan ABI dua-duanya beda, tidak ada cara membuat recovery
+jalan dengan kernel ini kecuali modul `.ko` hasil build kernel Scarlet yang
+sama didapat dari pembuat kernel (atau source kernel device + patch yang sama
+dibangun ulang).
+
+Cek sendiri:
+
+```bash
+./tools/check_kernel_compat.sh 5.10.276-Scarlet-KSUN.zip \
+    vendor_boot_twrp_tanzanite_mi_ext.img
+```
+
+Alat menerima `boot.img`, kernel `Image` mentah, atau zip AnyKernel3.
+
 ### Root tanpa merusak KMI
 
 Kalau butuh root tapi tetap mau recovery jalan: pakai kernel **vanilla**

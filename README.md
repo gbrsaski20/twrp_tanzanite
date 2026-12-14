@@ -110,6 +110,7 @@ hanya bekerja kalau node mapper sudah dibuat lebih dulu.
 | `init.recovery.mt6789.rc` | service `mi_ext_boot` (symlink `by-name/mi_ext`) |
 | `system/bin/mi_ext-tool.sh` | tool status / mount / backup / flash |
 | `mi_ext/patch_image_mi_ext.py` | patch image hasil build langsung di ramdisk (tanpa build ulang) |
+| `tools/check_kernel_compat.sh` | cek apakah kernel custom (Scarlet/SuSFS) bisa dipakai recovery ini |
 
 Semua diterapkan otomatis oleh `mi_ext/apply_mi_ext_fix.sh`, dipanggil
 workflow TWRP & OrangeFox dan `build_twrp_tanzanite.sh`.

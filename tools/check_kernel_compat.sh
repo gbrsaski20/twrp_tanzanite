@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
 # =============================================================================
-# check_kernel_compat.sh - cek apakah kernel custom bisa dipakai recovery ini
+# check_kernel_compat.sh - apakah kernel custom bisa dipakai recovery ini?
 # =============================================================================
 #
-# Recovery tanzanite tinggal di vendor_boot dan TIDAK membawa kernel. Kernel
-# diambil dari boot.img. Modul layar/touch/storage (.ko) ada di ramdisk
-# recovery dan terikat ke vermagic + CRC simbol kernel tempat modul itu
-# dibangun. Kalau boot.img diganti kernel lain (mis. Scarlet 5.10.276 +
-# SUSFS + KernelSU-Next), modul lama ditolak -> recovery layar hitam.
+# Recovery di tanzanite tinggal di vendor_boot dan TIDAK membawa kernel —
+# kernel diambil dari boot.img. Modul layar/touch/storage (.ko) di ramdisk
+# terikat ke versi + CRC simbol kernel place. Kalau boot.img diganti kernel
+# lain (mis. Scarlet 5.10.276 + SuSFS + KSU-Next + Clang 24), modul lama
+# ditolak -> recovery layar hitam / balik ke fastboot.
 #
-# Skrip ini menjawab: apakah kernel di <boot.img|anykernel.zip> bisa
-# menjalankan modul yang sekarang ada di recovery image?
+# Alat ini menerima:
+#   - boot.img Android
+#   - kernel Image mentah (dari zip AnyKernel3)
+#   - zip AnyKernel3 (cari Image / kernel / boot.img)
+# dan membandingkan versi + opsi KMI dengan modul di recovery image.
 #
 # Pakai:
-#   ./tools/check_kernel_compat.sh <boot.img|anykernel.zip> [vendor_boot_recovery.img]
+#   ./tools/check_kernel_compat.sh <boot.img|Image|anykernel.zip> [vendor_boot_recovery.img]
 # =============================================================================
 set -eu
 
-KERNEL=${1:?kasih boot.img atau zip AnyKernel kernel custom}
+KERNEL=${1:?kasih boot.img / Image / zip AnyKernel kernel custom}
 VB=${2:-vendor_boot_twrp_tanzanite_mi_ext.img}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -32,70 +35,111 @@ trap 'rm -rf "$TMP"' EXIT
 MODDIR=""
 case "${KERNEL,,}" in
   *.zip)
-    echo "[1/3] Mengambil boot.img dari zip..."
+    echo "[1/4] Mengambil kernel dari zip AnyKernel..."
     unzip -o -q "$KERNEL" -d "$TMP/zip"
-    BOOT=$(find "$TMP/zip" -type f \( -iname 'boot.img' -o -iname 'kernel.img' \) | head -1 || true)
-    [ -n "$BOOT" ] || { echo "ERROR: zip tidak berisi boot.img/kernel.img"; exit 1; }
+    KIMG=$(find "$TMP/zip" -maxdepth 3 -type f \( \
+        -iname 'Image' -o -iname 'Image.gz' -o -iname 'kernel' \
+        -o -iname 'boot.img' -o -iname 'kernel.img' \) | head -1 || true)
+    [ -n "$KIMG" ] || { echo "ERROR: zip tidak berisi Image/kernel/boot.img"; exit 1; }
     MODDIR=$(find "$TMP/zip" -type f -name '*.ko' | head -1 || true)
     ;;
   *)
-    BOOT=$KERNEL
+    KIMG=$KERNEL
     ;;
 esac
 
-# --- 2. versi kernel custom ---------------------------------------------------
-echo "[2/3] Informasi kernel custom (dari boot.img):"
-python3 "$HERE/kernel_info.py" --boot "$BOOT" || true
+# --- 2. versi + config kernel -------------------------------------------------
+echo "[2/4] Kernel custom:"
+python3 "$HERE/kernel_info.py" --boot "$KIMG" 2>/dev/null | head -20 || true
+python3 - "$KIMG" "$HERE" <<'PY'
+import sys, gzip, re
+kimg_path, here = sys.argv[1:3]
+sys.path.insert(0, here)
+import kernel_abi_diff as k
+kimg = k.load_kernel(kimg_path)
+print("  versi      : %s" % k.banner(kimg))
+try:
+    cfg = k.pick(k.embedded_config(kimg))
+    keys = ["CONFIG_CLANG_VERSION","CONFIG_LTO_CLANG_THIN","CONFIG_LTO_CLANG_FULL",
+            "CONFIG_CFI_CLANG","CONFIG_CFI_FORCE_SKIP_CHECK","CONFIG_SHADOW_CALL_STACK",
+            "CONFIG_MODVERSIONS","CONFIG_TRIM_UNUSED_KSYMS","CONFIG_KSU","CONFIG_KSU_SUSFS"]
+    print("  KMI/ABI    :")
+    for key in keys:
+        print("    %-32s %s" % (key, cfg.get(key, "-")))
+except SystemExit as e:
+    print("  config     : %s" % e)
+PY
 echo
 
-# --- 3. vermagic kernel custom vs modul di recovery ---------------------------
-echo "[3/3] Vermagic modul .ko di recovery image vs kernel custom:"
-python3 - "$BOOT" "$VB" "$HERE" <<'PY'
-import sys, os, re
-boot, vb, here = sys.argv[1:4]
+# --- 3. vermagic modul di recovery --------------------------------------------
+echo "[3/4] Modul .ko di recovery image:"
+python3 - "$VB" "$HERE" <<'PY'
+import sys, os
+vb, here = sys.argv[1:3]
 sys.path.insert(0, here)
 import vbimg2
-
-def vermagic_from_kernel(path):
-    d = open(path, "rb").read()
-    # cari string versi kernel Linux (baris pertama uname)
-    m = re.search(rb"\b[0-9]+\.[0-9]+\.[0-9]+[-A-Za-z0-9_.+]*", d[:0x20000])
-    return m.group().decode(errors="replace") if m else "?"
-
 info = vbimg2.parse_image(vb)
 frag = [f for f in info["frags"] if f["type"] == 2][0]
 ents = vbimg2.cpio_parse(vbimg2.lz4_legacy_decompress(frag["data"]))
 mods = [e for e in ents if e["name"].endswith(".ko")]
-
 ver = {}
 for e in mods:
-    b = e["body"]
-    i = b.find(b"vermagic=")
-    if i < 0:
-        continue
-    v = b[i + 9:b.find(b"\0", i)].decode(errors="replace")
-    ver[v] = ver.get(v, 0) + 1
-
-kver = vermagic_from_kernel(boot)
-print("  kernel custom      :", kver)
-print("  modul di recovery  :", len(mods), "buah,", len(ver), "vermagic berbeda")
+    b = e["body"]; i = b.find(b"vermagic=")
+    if i >= 0:
+        v = b[i+9:b.find(b"\0", i)].decode(errors="replace")
+        ver[v] = ver.get(v, 0) + 1
+print("  jumlah     :", len(mods))
 for v, n in ver.items():
-    mark = "MATCH" if v.split()[0] == kver.split()[0] else "BEDA "
-    print("   [%s] x%-4d %s" % (mark, n, v))
+    print("   x%-4d %s" % (n, v))
 PY
 echo
 
-if [ -n "$MODDIR" ]; then
-  echo "Modul .ko dari zip: ditemukan di $MODDIR"
-  echo "  -> bisa dipakai rebuild: MODULES=<folder> ./tools/rebuild_a17.sh ..."
-else
-  echo "CATATAN: zip tidak menyertakan modul .ko."
-  echo "  GKI generik TIDAK membawa modul vendor MT6789 (layar/touch/storage)."
-  echo "  Kalau versi kernel custom beda jauh dari modul recovery, recovery"
-  echo "  harus dirakit ulang dari source kernel yang sama (MODULES=<folder>)."
-fi
-echo
-echo "Kesimpulan:"
-echo "  - versi kernel == versi modul & KMI sama -> modul jalan"
-echo "  - CRC simbol beda (SUSFS/KSU/Clang beda) -> modul ditolak, layar hitam"
-echo "  - kernel beda device (non-mt6789)        -> pasti ditolak"
+# --- 4. kesimpulan ------------------------------------------------------------
+echo "[4/4] Kesimpulan:"
+python3 - "$KIMG" "$VB" "$HERE" <<'PY'
+import sys, re
+kimg_path, vb, here = sys.argv[1:4]
+sys.path.insert(0, here)
+import kernel_abi_diff as k, vbimg2
+kimg = k.load_kernel(kimg_path)
+kver = k.banner(kimg).split()[0] if k.banner(kimg) != "?" else ""
+try:
+    cfg = k.pick(k.embedded_config(kimg))
+except SystemExit:
+    cfg = {}
+
+info = vbimg2.parse_image(vb)
+frag = [f for f in info["frags"] if f["type"] == 2][0]
+ents = vbimg2.cpio_parse(vbimg2.lz4_legacy_decompress(frag["data"]))
+vers = set()
+for e in ents:
+    if e["name"].endswith(".ko"):
+        b = e["body"]; i = b.find(b"vermagic=")
+        if i >= 0:
+            vers.add(b[i+9:b.find(b"\0", i)].decode(errors="replace").split()[0])
+
+risk = []
+if cfg.get("CONFIG_CFI_FORCE_SKIP_CHECK") == "y":
+    risk.append("CFI_FORCE_SKIP_CHECK (mengubah ABI)")
+if cfg.get("CONFIG_SHADOW_CALL_STACK") == "y":
+    risk.append("SHADOW_CALL_STACK (mengubah ABI)")
+if cfg.get("CONFIG_CLANG_VERSION") and int(cfg["CONFIG_CLANG_VERSION"]) >= 230000:
+    risk.append("Clang %s (genksyms beda)" % cfg["CONFIG_CLANG_VERSION"])
+if cfg.get("CONFIG_KSU_SUSFS") == "y":
+    risk.append("SuSFS (patch kernel)")
+
+match = any(kver == v for v in vers)
+print("  versi kernel custom : %s" % (kver or "?"))
+print("  versi modul recovery: %s" % ", ".join(sorted(vers)))
+if match and not risk:
+    print("  STATUS: BISA DIPAKAI (versi sama, KMI relatif aman)")
+elif match and risk:
+    print("  STATUS: BERISIKO — versi sama tapi ABI diubah:")
+    for r in risk: print("    -", r)
+else:
+    print("  STATUS: TIDAK BISA DIPAKAI — versi kernel != modul recovery")
+    for r in risk: print("    -", r)
+print()
+print("  Kalau ditolak, modul .ko harus diambil dari build kernel yang sama.")
+print("  Zip GKI generik biasanya do.modules=0 (tanpa modul vendor MT6789).")
+PY
