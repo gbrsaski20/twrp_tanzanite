@@ -108,6 +108,10 @@ def _dir_entry(name):
 # ---------------------------------------------------------------------------
 # Mode utama (brand_image.py / CI): payload stock ke fragmen platform
 # ---------------------------------------------------------------------------
+def _is_dir(e):
+    return (e["vals"][1] & 0o170000) == 0o040000
+
+
 def apply_stock(plat_entries, rec_entries):
     """Ganti isi fragmen platform dengan payload stock + modul ekstra TWRP.
 
@@ -118,6 +122,13 @@ def apply_stock(plat_entries, rec_entries):
     pack_names = {e["name"] for e in pack}
     stock_fstab = _patched_stock_fstab(pack)
 
+    # entri non-payload milik TWRP platform (e2fsck, linker64, snapuserd, libs)
+    keep = [e for e in plat_entries
+            if e["name"] != "TRAILER!!!"
+            and e["name"] not in pack_names
+            and e["name"] not in TWRP_EXTRA_MODS
+            and not (e["name"] == "lib" or e["name"].startswith("lib/"))]
+
     # modul ekstra TWRP/OFox: cari di platform lama maupun recovery
     extras = {}
     for e in list(plat_entries) + list(rec_entries):
@@ -126,34 +137,34 @@ def apply_stock(plat_entries, rec_entries):
             extras[n] = e
     extra_list = [extras[n] for n in TWRP_EXTRA_MODS if n in extras]
 
-    # buang payload lama dari platform supaya idempoten (lib/modules, fstab,
-    # fs tools, plus dir lib)
-    drop_plat = {e["name"] for e in pack} | set(TWRP_EXTRA_MODS) | {MOD_DIR, "lib"}
-    plat_entries[:] = [e for e in plat_entries
-                       if e["name"] not in drop_plat]
+    # gabungkan: semua DIRECTORY dulu (kernel initramfs butuh parent dir sudah
+    # ada sebelum file), baru file; dedupe nama. Tanpa duplikat entri dir.
+    dirs, files, seen = [], [], set()
 
-    # susun entri payload: lib dir + pack (kecuali dir yg sudah ada di TWRP
-    # platform) + extras
-    plat_names = {e["name"] for e in plat_entries}
-    add = []
-    if "lib" not in plat_names:
-        add.append(_dir_entry("lib"))
+    def push(e):
+        if e["name"] in seen:
+            return
+        seen.add(e["name"])
+        (dirs if _is_dir(e) else files).append(e)
+
     for e in pack:
-        n = e["name"]
-        if n in plat_names:
-            continue  # dir yg sudah ada (first_stage_ramdisk/...)
-        if n == "first_stage_ramdisk/system/etc/fstab.mt6789":
+        if e["name"] == "first_stage_ramdisk/system/etc/fstab.mt6789":
             e = dict(e)
             e["body"] = stock_fstab
             e["vals"] = list(e["vals"])
-            e["vals"][6] = len(e["body"])
-        add.append(e)
-    add.extend(extra_list)
+            e["vals"][6] = len(stock_fstab)
+        push(e)
+    for e in keep:
+        push(e)
+    for e in extra_list:
+        push(e)
 
-    pos = len(plat_entries)
+    trailer = None
     if plat_entries and plat_entries[-1]["name"] == "TRAILER!!!":
-        pos -= 1
-    plat_entries[pos:pos] = add
+        trailer = plat_entries[-1]
+    elif rec_entries and rec_entries[-1]["name"] == "TRAILER!!!":
+        trailer = rec_entries[-1]
+    plat_entries[:] = dirs + files + ([trailer] if trailer else [])
 
     # hapus lib/modules (dan dir lib kalau kosong) dari fragmen recovery
     other_lib = [e for e in rec_entries
@@ -251,6 +262,29 @@ def check_image(info, decompress, parse_cpio, mode="stock"):
             notes.append("fstab stock+mi_ext tidak ada")
     if r_mods:
         notes.append("recovery masih punya lib/modules")
+    # kernel initramfs: entri dir harus ada sebelum file di bawahnya, tanpa duplikat
+    for label, ents in (("platform", p_ents), ("recovery", r_ents)):
+        seen, bad, dups = set(), 0, 0
+        for e in ents:
+            n = e["name"]
+            if n == "TRAILER!!!":
+                continue
+            if n in seen:
+                dups += 1
+                continue
+            if (e["vals"][1] & 0o170000) == 0o040000:
+                seen.add(n)
+            else:
+                par = n.rsplit("/", 1)[0] if "/" in n else ""
+                if par and par not in seen:
+                    bad += 1
+                seen.add(n)
+        if bad:
+            ok = False
+            notes.append("%s: %d file sebelum dir" % (label, bad))
+        if dups:
+            ok = False
+            notes.append("%s: %d entri duplikat" % (label, dups))
     msg = ("platform %d .ko, recovery %d .ko%s"
            % (p_ko, r_ko, (" (" + "; ".join(notes) + ")") if notes else ""))
     return ok, msg
