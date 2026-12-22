@@ -96,6 +96,55 @@ print("  flags   : tambah /mi_ext (display, logical) + /mi_ext_image tetap untuk
 PY
 
 # -----------------------------------------------------------------------------
+# 2b. first-stage fstab (pola OrangeFox emerald)
+#     First-stage init memetakan partisi logical dari fstab ini. Tanpa entri
+#     mi_ext di sini, /mnt/vendor/mi_ext dan bind /mi_ext tidak pernah dibuat
+#     oleh first-stage, sehingga zip ROM HyperOS yang menulis ke mi_ext gagal
+#     dan overlay Xiaomi tidak ter-mount saat recovery dipakai flashing.
+#     nofail: ROM AOSP/GSI yang tidak punya mi_ext tidak terpengaruh.
+# -----------------------------------------------------------------------------
+FSTAGE="$DT/recovery/root/first_stage_ramdisk/fstab.mt6789"
+if [ -f "$FSTAGE" ]; then
+python3 - "$FSTAGE" <<'PY'
+import sys, re
+p = sys.argv[1]
+src = open(p, encoding="utf-8").read()
+block = """# >>> mi_ext first-stage (HyperOS)
+# Pola sama dengan OrangeFox emerald: mi_ext partisi logical di super
+# (mi_ext_a/_b). First-stage init memetakan & me-mount di /mnt/vendor/mi_ext
+# lalu bind ke /mi_ext, sehingga /mi_ext sudah ada sebelum TWRP jalan dan
+# zip ROM HyperOS yang menulis ke mi_ext berhasil. nofail: ROM AOSP/GSI yang
+# tidak punya mi_ext tetap boot normal.
+mi_ext          /mnt/vendor/mi_ext          erofs      ro      wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+mi_ext          /mnt/vendor/mi_ext          ext4       ro      wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+/mnt/vendor/mi_ext /mi_ext                  erofs      ro,bind wait,nofail
+/mnt/vendor/mi_ext /mi_ext                  ext4       ro,bind wait,nofail
+# <<< mi_ext first-stage
+"""
+src = re.sub(r"# >>> mi_ext first-stage.*?# <<< mi_ext first-stage\n\n?", "", src, flags=re.S)
+lines = []
+for l in src.splitlines():
+    s = l.strip()
+    if s.startswith("mi_ext "):
+        continue
+    if s.startswith("/mnt/vendor/mi_ext ") and " /mi_ext " in s:
+        continue
+    lines.append(l)
+lines = "\n".join(lines).splitlines()
+idx = next((i for i, l in enumerate(lines) if l.startswith("vendor_dlkm ")), None)
+blk = block.rstrip("\n").splitlines()
+if idx is None:
+    lines = lines + [""] + blk
+else:
+    lines = lines[:idx] + blk + [""] + lines[idx:]
+open(p, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+print("  fstab-1 : mi_ext logical + bind /mi_ext")
+PY
+else
+	echo "  fstab-1 : first_stage_ramdisk/fstab.mt6789 tidak ada, dilewati"
+fi
+
+# -----------------------------------------------------------------------------
 # 3. init: layanan kecil saat boot untuk menyiapkan symlink by-name/mi_ext
 # -----------------------------------------------------------------------------
 if grep -q "mi_ext_boot" "$INITRC"; then
@@ -128,5 +177,6 @@ echo "  tool    : $BINDIR/mi_ext-tool.sh"
 
 # jaga line ending LF (CRLF bikin init gagal parse)
 sed -i 's/\r$//' "$FSTAB" "$FLAGS" "$INITRC" "$BINDIR/mi_ext-tool.sh"
+[ -f "$FSTAGE" ] && sed -i 's/\r$//' "$FSTAGE"
 
 echo "== selesai =="

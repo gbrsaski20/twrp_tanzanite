@@ -410,3 +410,55 @@ dari source kernel yang sama, sehingga modul di vendor_boot ikut cocok.
   pembuktian terakhir tetap harus dari HP: `adb pull /tmp/crypto-hal.log`
   dan `/tmp/crypto-diag.log`.
 - Jangan flash ke device selain `tanzanite`.
+
+## 10. Deep sleep setelah flash recovery (cmdline + bootconfig)
+
+Gejala: setelah `fastboot flash vendor_boot` image TWRP/OrangeFox, Android
+tetap boot tetapi **tidak pernah masuk deep sleep** (baterai terkuras saat
+layar mati). Pembanding: `vendor_boot deepsleep work.img` (AOSP recovery
+tanzanite yang deep sleep-nya bekerja, isinya identik dengan `vendor_boot.img`).
+
+Akar masalah: `mkbootimg` dari manifest minimal hanya menulis cmdline
+`bootopt=64S3,32N2,64N2` dan bootconfig kosong, sedangkan vendor_boot stok
+membawa parameter hemat daya di header:
+
+| Header | Nilai stock (deepsleep work) |
+| --- | --- |
+| cmdline | `bootopt=64S3,32N2,64N2 rcu_nocbs=all rcutree.enable_rcu_lazy=1 log_buf_len=1024K sysctl.kernel.sched_pelt_multiplier=4 cgroup.memory=nokmem rcupdate.rcu_expedited=1 rcu_nocbs=all rcutree.enable_rcu_lazy=1 bootconfig buildvariant=userdebug` |
+| bootconfig | `androidboot.serialconsole=0` |
+
+Image OrangeFox emerald (MT6789) juga membawa `rcu_nocbs=all` dan
+`rcutree.enable_rcu_lazy=1` lewat bootconfig (`kernel.*`) — polanya sama.
+
+Perbaikan: `tools/patch_deepsleep.py` meng-merge cmdline + bootconfig stock
+ke header vendor_boot (fragmen ramdisk, DTB, tabel fragmen tidak disentuh;
+idempoten). Dipanggil otomatis oleh:
+
+- `tools/brand_image.py` (step finalisasi kedua workflow, sebelum upload)
+- `tools/repack_vendor_boot.py` (build lokal `tools/rebuild_a17.sh`)
+
+Pakai manual / cek:
+
+```
+python3 tools/patch_deepsleep.py --img vendor_boot_twrp_tanzanite.img
+python3 tools/patch_deepsleep.py --img vendor_boot_twrp_tanzanite.img --check
+```
+
+## 11. mi_ext: first-stage fstab (pola OrangeFox emerald)
+
+Selain entri TWRP (`recovery.fstab` mount point `/mi_ext`, `twrp.flags`,
+`mi_ext-tool.sh`), `first_stage_ramdisk/fstab.mt6789` sekarang ikut membawa
+entri HyperOS seperti di OrangeFox emerald:
+
+```
+mi_ext /mnt/vendor/mi_ext erofs ro wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+mi_ext /mnt/vendor/mi_ext ext4 ro wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+/mnt/vendor/mi_ext /mi_ext erofs ro,bind wait,nofail
+/mnt/vendor/mi_ext /mi_ext ext4 ro,bind wait,nofail
+```
+
+Dengan ini first-stage init memetakan mi_ext dari `super` dan `/mi_ext` sudah
+ter-mount sebelum TWRP jalan; `nofail` menjaga ROM AOSP/GSI (tanpa mi_ext)
+tetap boot normal. Diterapkan di `a17/fstab.mt6789`,
+`mi_ext/apply_mi_ext_fix.sh` (device tree), dan `mi_ext/patch_image_mi_ext.py`
+(image jadi / `brand_image.py`).

@@ -10,9 +10,13 @@ service-service itu.
     python3 patch_image_mi_ext.py --img in.img --out out.img
     python3 patch_image_mi_ext.py --img in.img --out out.img --dry-run
 
-Yang diubah (hanya 4 hal):
+Yang diubah (hanya 5 hal):
     system/etc/recovery.fstab   mount point mi_ext -> /mi_ext
     system/etc/twrp.flags       tambah entri /mi_ext (logical, slotselect)
+    first_stage_ramdisk/fstab.mt6789  tambah mi_ext logical + bind /mi_ext
+                                (pola sama dengan OrangeFox emerald; supaya
+                                first-stage init memetakan mi_ext dari super
+                                dan /mi_ext sudah ter-mount saat recovery siap)
     init.recovery.mt6789.rc     append service mi_ext_boot (tidak menimpa)
     system/bin/mi_ext-tool.sh   tambah (mode 0755)
 """
@@ -30,6 +34,20 @@ FSTAB = "system/etc/recovery.fstab"
 FLAGS = "system/etc/twrp.flags"
 INITRC = "init.recovery.mt6789.rc"
 TOOL = "system/bin/mi_ext-tool.sh"
+FSTAGE = "first_stage_ramdisk/fstab.mt6789"
+
+FSTAGE_BLOCK = """# >>> mi_ext first-stage (HyperOS)
+# Pola sama dengan OrangeFox emerald: mi_ext partisi logical di super
+# (mi_ext_a/_b). First-stage init memetakan & me-mount di /mnt/vendor/mi_ext
+# lalu bind ke /mi_ext, sehingga /mi_ext sudah ada sebelum TWRP jalan dan
+# zip ROM HyperOS yang menulis ke mi_ext berhasil. nofail: ROM AOSP/GSI yang
+# tidak punya mi_ext tetap boot normal.
+mi_ext          /mnt/vendor/mi_ext          erofs      ro      wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+mi_ext          /mnt/vendor/mi_ext          ext4       ro      wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+/mnt/vendor/mi_ext /mi_ext                  erofs      ro,bind wait,nofail
+/mnt/vendor/mi_ext /mi_ext                  ext4       ro,bind wait,nofail
+# <<< mi_ext first-stage
+"""
 
 FSTAB_BLOCK = """# >>> mi_ext fix (HyperOS)
 # mi_ext = partisi logical di dalam super (slotted: mi_ext_a/_b).
@@ -95,6 +113,34 @@ def patch_init(text):
     return text.rstrip("\n") + "\n" + INIT_BLOCK
 
 
+def patch_first_stage(text):
+    """Tambah blok mi_ext (logical + bind) ke fstab first-stage recovery."""
+    text = re.sub(r"# >>> mi_ext first-stage.*?# <<< mi_ext first-stage\n\n?",
+                  "", text, flags=re.S)
+    # buang entri mi_ext / bind lama supaya tidak dobel
+    lines = []
+    for l in text.splitlines():
+        s = l.strip()
+        if s.startswith("mi_ext "):
+            continue
+        if s.startswith("/mnt/vendor/mi_ext ") and " /mi_ext " in s:
+            continue
+        lines.append(l)
+    text = "\n".join(lines) + "\n"
+    lines = text.splitlines()
+    idx = None
+    for i, l in enumerate(lines):
+        if l.startswith("vendor_dlkm "):
+            idx = i
+            break
+    block = FSTAGE_BLOCK.rstrip("\n").splitlines()
+    if idx is None:
+        lines = lines + [""] + block
+    else:
+        lines = lines[:idx] + block + [""] + lines[idx:]
+    return "\n".join(lines) + "\n"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--img", required=True)
@@ -113,7 +159,16 @@ def main():
     print("image      : %s (%d byte, header v%d)" % (args.img, os.path.getsize(args.img), info["header_version"]))
     print("entri cpio : %d" % len(entries))
 
-    for name, fn in ((FSTAB, patch_fstab), (FLAGS, patch_flags), (INITRC, patch_init)):
+    targets = [(FSTAB, patch_fstab), (FLAGS, patch_flags), (INITRC, patch_init)]
+    # first-stage fstab: bisa di root recovery ramdisk atau di system/etc.
+    for fs_name in (FSTAGE, "first_stage_ramdisk/system/etc/fstab.mt6789"):
+        if fs_name in idx:
+            targets.insert(2, (fs_name, patch_first_stage))
+            break
+    else:
+        print("  catatan : first-stage fstab tidak ada di ramdisk, dilewati")
+
+    for name, fn in targets:
         if name not in idx:
             raise SystemExit("tidak ada di ramdisk: %s" % name)
         old = idx[name]["body"].decode("utf-8", "replace")

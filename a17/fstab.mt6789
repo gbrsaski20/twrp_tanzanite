@@ -10,6 +10,18 @@ system_ext /system_ext ext4 ro wait,slotselect,avb=vbmeta_system,logical,first_s
 product /product erofs ro wait,slotselect,avb,logical,first_stage_mount,readahead_size_kb=128
 product /product ext4 ro wait,slotselect,avb,logical,first_stage_mount,readahead_size_kb=128
 
+# >>> mi_ext first-stage (HyperOS)
+# Pola sama dengan OrangeFox emerald: mi_ext partisi logical di super
+# (mi_ext_a/_b). First-stage init memetakan & me-mount di /mnt/vendor/mi_ext
+# lalu bind ke /mi_ext, sehingga /mi_ext sudah ada sebelum TWRP jalan dan
+# zip ROM HyperOS yang menulis ke mi_ext berhasil. nofail: ROM AOSP/GSI yang
+# tidak punya mi_ext tetap boot normal.
+mi_ext          /mnt/vendor/mi_ext          erofs      ro      wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+mi_ext          /mnt/vendor/mi_ext          ext4       ro      wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
+/mnt/vendor/mi_ext /mi_ext                  erofs      ro,bind wait,nofail
+/mnt/vendor/mi_ext /mi_ext                  ext4       ro,bind wait,nofail
+# <<< mi_ext first-stage
+
 vendor_dlkm /vendor_dlkm erofs ro wait,slotselect,avb,logical,first_stage_mount,readahead_size_kb=128
 
 # 183 "vendor/mediatek/proprietary/hardware/fstab/mt6789/fstab.in.mt6789"
