@@ -31,7 +31,8 @@ byte-identik. Kalau lebih dari itu, ada yang salah.
 |---|---|
 | `vbimg2.py` | parser/builder `vendor_boot` (header v4, multi-fragmen), LZ4 legacy frame, cpio `newc` |
 | `patch_deepsleep.py` | pulihkan cmdline + bootconfig stock di header (deep sleep saat boot ke sistem) |
-| `patch_platform.py` | pindahkan `lib/modules` dari fragmen recovery ke fragmen platform (modul first-stage ikut ter-load saat boot normal) |
+| `patch_platform.py` | isi fragmen platform dengan payload stock (`stock_platform.pack`: `lib/modules` 5.10.236 + fstab + fs tools) supaya modul first-stage ikut ter-load saat boot normal |
+| `stock_platform.pack` | payload stock dari `vendor_boot deepsleep work.img`: `lib/modules` (212 `.ko`), fsck.f2fs dkk, fstab.mt6789 |
 | `vbimg.py` | versi awal parser, dipakai `extract_frags.py` |
 | `patch_fast.py` | build utama: ganti `battfixd.sh` + pangkas 7 modul debug |
 | `patch_image.py` | versi minimal: ganti `battfixd.sh` saja, tanpa pangkas modul |

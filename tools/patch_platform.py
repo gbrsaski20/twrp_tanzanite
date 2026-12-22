@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""patch_platform.py - pindahkan lib/modules ke fragmen platform vendor_boot.
+"""patch_platform.py - isi fragmen platform vendor_boot dengan payload stock.
 
 Latar belakang
 --------------
@@ -11,38 +11,43 @@ vendor_boot v4 punya dua fragmen ramdisk:
 
 vendor_boot hasil build TWRP/OrangeFox menaruh seluruh rootfs + lib/modules di
 fragmen recovery. Fragmen platform-nya hanya berisi first_stage_ramdisk/system
-(e2fsck, linker64, snapuserd, libs) tanpa lib/modules.
+(e2fsck, linker64, snapuserd, libs) tanpa lib/modules, tanpa fstab first-stage.
 
 Saat boot normal ke Android, bootloader hanya memuat fragmen platform. Tanpa
-/lib/modules, first-stage init tidak memuat modul first-stage yang tercantum di
-modules.load (mtk_dramc, mtk-scpsys, subpmic, rtc-mt6397, mtk_dramc, ...).
-Android tetap bisa boot (storage/driver inti built-in), tetapi suspend/deep
-sleep rusak karena driver pengelola daya tidak pernah di-load.
+payload stock (lib/modules + fstab), first-stage init tidak memuat modul
+first-stage yang tercantum di modules.load (mtk_dramc, mtk-scpsys, subpmic,
+rtc-mt6397, ...). Android tetap bisa boot karena driver inti built-in, tetapi
+suspend/deep sleep rusak (DevCheck: deep sleep 0%). Modul TWRP di fragmen
+recovery juga beda build (5.10.226 vs 5.10.236 stock; 3 modul beda CRC
+__versions: bq25960_charger, ft3519t, xiaomi) sehingga tidak bisa diandalkan
+untuk boot normal.
 
 Pembanding: `vendor_boot deepsleep work.img` (AOSP recovery yang deep sleep-nya
-bekerja) menaruh lib/modules + first_stage_ramdisk/system/etc/fstab.mt6789 di
-fragmen platform.
+bekerja di beberapa ROM/kernel) menaruh lib/modules stock (212 .ko, 5.10.236)
++ first_stage_ramdisk/system/etc/fstab.mt6789 di fragmen platform.
 
 Perbaikan
 ---------
-Pindahkan `lib/` + `lib/modules/*` (termasuk modules.load, modules.dep,
-modules.alias, modules.softdep, modules.load.recovery, dan semua .ko) dari
-fragmen recovery ke fragmen platform. Isinya sama persis, hanya lokasinya yang
-pindah, sehingga:
+Fragmen platform diisi payload stock dari `tools/stock_platform.pack`
+(cpio lz4: lib/modules/* stock + fsck.f2fs dkk + fstab.mt6789 stock):
 
-  - boot normal mendapat modul first-stage seperti vendor_boot stock;
-  - boot recovery tetap mendapat modul yang sama (platform selalu dimuat);
-  - tidak ada duplikasi modul antar-fragmen, ukuran image tetap muat di
-    partisi vendor_boot 64 MiB.
+  - lib/modules/* stock (212 .ko + modules.load/dep/alias/softdep/
+    modules.load.recovery) -> modul first-stage persis seperti vendor_boot AOSP;
+  - first_stage_ramdisk/system/etc/fstab.mt6789 stock + blok mi_ext (nofail),
+    jadi boot normal memakai fstab stock dan HyperOS tetap bisa mount mi_ext;
+  - fsck.f2fs / resize.f2fs / defrag.f2fs / dump.f2fs / linker_hwasan64 stock.
 
-Catatan: fstab stock (`first_stage_ramdisk/system/etc/fstab.mt6789`) sengaja
-TIDAK ditambahkan ke fragmen platform. TWRP mencari fstab berurutan
-(/system/etc/fstab.*, /first_stage_ramdisk/system/etc/fstab.*, /fstab.*,
-/first_stage_ramdisk/fstab.*); menambah file stock di path ke-2 akan menutupi
-fstab TWRP (`first_stage_ramdisk/fstab.mt6789`, yang sudah dipatch mi_ext)
-sehingga mi_ext hilang dari daftar partisi recovery.
+Modul ekstra milik TWRP (flashlight.ko, flashlights-mt6789-o7.ko,
+mtk-afe-external.ko) ikut dipertahankan di platform. lib/modules dihapus dari
+fragmen recovery karena sudah tersedia dari platform (platform selalu dimuat,
+termasuk saat recovery) -> tidak ada duplikasi, ukuran image tetap muat di
+partisi vendor_boot 64 MiB.
 
-Idempoten: kalau lib/modules sudah ada di fragmen platform, tidak ada perubahan.
+Idempoten: menjalankan ulang menghasilkan isi yang sama.
+
+Catatan: `move_modules()` (dipakai repack_vendor_boot.py) hanya memindahkan
+lib/modules dari fragmen recovery ke platform, untuk build dengan modul kernel
+custom / basis A17.
 """
 
 import os
@@ -50,6 +55,17 @@ import sys
 
 MOD_DIR = "lib/modules"
 MOD_PREFIX = "lib/modules/"
+PACK_NAME = "stock_platform.pack"
+# modul khusus TWRP/OFox yang tidak ada di set stock (torch/audio recovery)
+TWRP_EXTRA_MODS = (
+    "lib/modules/flashlight.ko",
+    "lib/modules/flashlights-mt6789-o7.ko",
+    "lib/modules/mtk-afe-external.ko",
+)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+PACK_PATH = os.path.join(HERE, PACK_NAME)
 
 
 def _is_mod_entry(name):
@@ -61,11 +77,105 @@ def _ko_count(entries):
                if e["name"].startswith(MOD_PREFIX) and e["name"].endswith(".ko"))
 
 
-def move_modules(plat_entries, rec_entries):
-    """Pindahkan lib/modules dari fragmen recovery ke fragmen platform.
+def _load_pack():
+    import vbimg2
+    raw = vbimg2.lz4_legacy_decompress(open(PACK_PATH, "rb").read())
+    ents = vbimg2.cpio_parse(raw)
+    if ents and ents[-1]["name"] == "TRAILER!!!":
+        ents = ents[:-1]
+    return ents
+
+
+def _patched_stock_fstab(pack):
+    sys.path.insert(0, os.path.join(REPO, "mi_ext"))
+    try:
+        import patch_image_mi_ext as mi
+    except Exception:  # noqa: BLE001
+        mi = None
+    body = next(e["body"] for e in pack
+                if e["name"] == "first_stage_ramdisk/system/etc/fstab.mt6789")
+    text = body.decode("utf-8", "replace").replace("\r\n", "\n")
+    if mi is not None:
+        text = mi.patch_first_stage(text).replace("\r\n", "\n")
+    return text.encode()
+
+
+def _dir_entry(name):
+    return {"name": name, "body": b"",
+            "vals": [0, 0o40755, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(name) + 1, 0]}
+
+
+# ---------------------------------------------------------------------------
+# Mode utama (brand_image.py / CI): payload stock ke fragmen platform
+# ---------------------------------------------------------------------------
+def apply_stock(plat_entries, rec_entries):
+    """Ganti isi fragmen platform dengan payload stock + modul ekstra TWRP.
 
     Mutasi kedua list di tempat. Mengembalikan list baris log.
     """
+    log = []
+    pack = _load_pack()
+    pack_names = {e["name"] for e in pack}
+    stock_fstab = _patched_stock_fstab(pack)
+
+    # modul ekstra TWRP/OFox: cari di platform lama maupun recovery
+    extras = {}
+    for e in list(plat_entries) + list(rec_entries):
+        n = e["name"]
+        if n in TWRP_EXTRA_MODS and n not in pack_names and n not in extras:
+            extras[n] = e
+    extra_list = [extras[n] for n in TWRP_EXTRA_MODS if n in extras]
+
+    # buang payload lama dari platform supaya idempoten (lib/modules, fstab,
+    # fs tools, plus dir lib)
+    drop_plat = {e["name"] for e in pack} | set(TWRP_EXTRA_MODS) | {MOD_DIR, "lib"}
+    plat_entries[:] = [e for e in plat_entries
+                       if e["name"] not in drop_plat]
+
+    # susun entri payload: lib dir + pack (kecuali dir yg sudah ada di TWRP
+    # platform) + extras
+    plat_names = {e["name"] for e in plat_entries}
+    add = []
+    if "lib" not in plat_names:
+        add.append(_dir_entry("lib"))
+    for e in pack:
+        n = e["name"]
+        if n in plat_names:
+            continue  # dir yg sudah ada (first_stage_ramdisk/...)
+        if n == "first_stage_ramdisk/system/etc/fstab.mt6789":
+            e = dict(e)
+            e["body"] = stock_fstab
+            e["vals"] = list(e["vals"])
+            e["vals"][6] = len(e["body"])
+        add.append(e)
+    add.extend(extra_list)
+
+    pos = len(plat_entries)
+    if plat_entries and plat_entries[-1]["name"] == "TRAILER!!!":
+        pos -= 1
+    plat_entries[pos:pos] = add
+
+    # hapus lib/modules (dan dir lib kalau kosong) dari fragmen recovery
+    other_lib = [e for e in rec_entries
+                 if e["name"].startswith("lib/") and not _is_mod_entry(e["name"])]
+    drop_rec = {e["name"] for e in rec_entries if _is_mod_entry(e["name"])}
+    if not other_lib:
+        drop_rec.add("lib")
+    rec_entries[:] = [e for e in rec_entries if e["name"] not in drop_rec]
+
+    log.append("platform: payload stock (lib/modules %d .ko + fstab + fs tools)"
+               % _ko_count([e for e in plat_entries if e["name"] in pack_names]))
+    log.append("platform: modul ekstra TWRP: %s"
+               % (", ".join(sorted(extras)) if extras else "-"))
+    log.append("recovery: lib/modules dihapus (dipakai bersama dari platform)")
+    return log
+
+
+# ---------------------------------------------------------------------------
+# Mode repack (modul A17 / kernel custom sudah dipilih di fragmen recovery)
+# ---------------------------------------------------------------------------
+def move_modules(plat_entries, rec_entries):
+    """Pindahkan lib/modules dari fragmen recovery ke fragmen platform."""
     log = []
     plat_names = {e["name"] for e in plat_entries}
 
@@ -79,20 +189,14 @@ def move_modules(plat_entries, rec_entries):
         log.append("platform: PERINGATAN tidak ada lib/modules di kedua fragmen")
         return log
 
-    # Isi lain di bawah lib/ (kalau ada) tetap di fragmen recovery.
     other_lib = [e for e in rec_entries
                  if e["name"].startswith("lib/") and not _is_mod_entry(e["name"])]
 
     add = []
     lib_dir = next((e for e in rec_entries if e["name"] == "lib"), None)
-    if lib_dir is not None:
-        add.append(lib_dir)
-    else:
-        add.append({"name": "lib", "body": b"",
-                    "vals": [0, 0o40755, 0, 0, 1, 0, 0, 0, 0, 0, 0, 4, 0]})
+    add.append(lib_dir if lib_dir is not None else _dir_entry("lib"))
     add.extend(rec_mods)
 
-    # sisipkan sebelum TRAILER!!! (atau di akhir kalau tidak ada trailer)
     pos = len(plat_entries)
     if plat_entries and plat_entries[-1]["name"] == "TRAILER!!!":
         pos -= 1
@@ -109,11 +213,12 @@ def move_modules(plat_entries, rec_entries):
     return log
 
 
-def check_image(info, decompress, parse_cpio):
-    """Verifikasi hasil: platform punya lib/modules, recovery tidak.
-
-    Mengembalikan (ok, pesan).
-    """
+# ---------------------------------------------------------------------------
+# Verifikasi
+# ---------------------------------------------------------------------------
+def check_image(info, decompress, parse_cpio, mode="stock"):
+    """Verifikasi hasil: platform punya lib/modules (dan fstab utk mode stock),
+    recovery tidak punya lib/modules. Mengembalikan (ok, pesan)."""
     plat = rec = None
     for f in info["frags"]:
         if f["type"] == 2:
@@ -124,21 +229,36 @@ def check_image(info, decompress, parse_cpio):
         return False, "fragmen platform/recovery tidak lengkap"
     p_ents = parse_cpio(decompress(plat["data"]))
     r_ents = parse_cpio(decompress(rec["data"]))
+    p_idx = {e["name"]: e for e in p_ents}
     p_ko = _ko_count(p_ents)
     r_ko = _ko_count(r_ents)
-    p_load = any(e["name"] == "lib/modules/modules.load" for e in p_ents)
     r_mods = any(_is_mod_entry(e["name"]) for e in r_ents)
-    ok = p_ko > 0 and p_load and not r_mods
-    msg = ("platform %d .ko%s, recovery %d .ko%s"
-           % (p_ko, "" if p_load else " (modules.load HILANG!)",
-              r_ko, " (masih ada lib/modules!)" if r_mods else ""))
+    ok = p_ko > 0 and "lib/modules/modules.load" in p_idx and not r_mods
+    notes = []
+    if "lib/modules/modules.load" not in p_idx:
+        notes.append("modules.load HILANG")
+    if mode == "stock":
+        pack = _load_pack()
+        pidx = {e["name"]: e for e in pack}
+        for fn in ("lib/modules/modules.dep", "lib/modules/modules.load",
+                   "lib/modules/modules.load.recovery"):
+            if fn in pidx and p_idx.get(fn, {}).get("body") != pidx[fn]["body"]:
+                ok = False
+                notes.append("%s beda dari stock" % fn.rsplit("/", 1)[-1])
+        fs = p_idx.get("first_stage_ramdisk/system/etc/fstab.mt6789")
+        if fs is None or b"mi_ext" not in fs["body"]:
+            ok = False
+            notes.append("fstab stock+mi_ext tidak ada")
+    if r_mods:
+        notes.append("recovery masih punya lib/modules")
+    msg = ("platform %d .ko, recovery %d .ko%s"
+           % (p_ko, r_ko, (" (" + "; ".join(notes) + ")") if notes else ""))
     return ok, msg
 
 
 def main():
     import argparse
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, here)
+    sys.path.insert(0, HERE)
     import vbimg2
 
     def decompress(d):
@@ -148,11 +268,14 @@ def main():
     ap.add_argument("--img", required=True, help="image vendor_boot TWRP/OF")
     ap.add_argument("--out", default="", help="output (default: timpa --img)")
     ap.add_argument("--check", action="store_true", help="hanya cek")
+    ap.add_argument("--mode", choices=("stock", "move"), default="stock",
+                    help="stock: payload stock ke platform (default); "
+                         "move: pindahkan lib/modules recovery -> platform")
     args = ap.parse_args()
 
     info = vbimg2.parse_image(args.img)
     if args.check:
-        ok, msg = check_image(info, decompress, vbimg2.cpio_parse)
+        ok, msg = check_image(info, decompress, vbimg2.cpio_parse, args.mode)
         print("platform: %s (%s)" % ("OK" if ok else "GAGAL", msg))
         return 0 if ok else 1
 
@@ -166,7 +289,8 @@ def main():
         sys.exit("fragmen platform/recovery tidak ditemukan")
     plat_entries = vbimg2.cpio_parse(decompress(plat["data"]))
     rec_entries = vbimg2.cpio_parse(decompress(rec["data"]))
-    for line in move_modules(plat_entries, rec_entries):
+    fn = apply_stock if args.mode == "stock" else move_modules
+    for line in fn(plat_entries, rec_entries):
         print(line)
     frags = [
         {"name": plat["name"], "type": plat["type"],
@@ -179,7 +303,8 @@ def main():
     print("hasil   : %s (%d byte, sisa %d)" % (out, size, 67108864 - size))
     if size > 67108864:
         sys.exit("GAGAL: image melebihi partisi vendor_boot 64 MiB")
-    ok, msg = check_image(vbimg2.parse_image(out), decompress, vbimg2.cpio_parse)
+    ok, msg = check_image(vbimg2.parse_image(out), decompress,
+                          vbimg2.cpio_parse, args.mode)
     print("cek     : %s (%s)" % ("OK" if ok else "GAGAL", msg))
     return 0 if ok else 1
 

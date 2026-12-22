@@ -444,10 +444,11 @@ python3 tools/patch_deepsleep.py --img vendor_boot_twrp_tanzanite.img
 python3 tools/patch_deepsleep.py --img vendor_boot_twrp_tanzanite.img --check
 ```
 
-### 10b. Akar masalah kedua: `lib/modules` tidak ada di fragmen platform
+### 10b. Akar masalah kedua: payload stock tidak ada di fragmen platform
 
 Setelah cmdline + bootconfig dipulihkan, deep sleep masih 0% saat boot ke
-sistem. Penyebabnya struktur fragmen vendor_boot v4:
+sistem (teruji di AxionOS A16 kernel 5.10.260 dan ROM/kernel lain). Penyebabnya
+struktur fragmen vendor_boot v4:
 
 | Fragmen | Type | Kapan dimuat |
 | --- | --- | --- |
@@ -456,22 +457,29 @@ sistem. Penyebabnya struktur fragmen vendor_boot v4:
 
 Image TWRP/OrangeFox hasil build menaruh seluruh rootfs **dan** `lib/modules`
 di fragmen recovery; fragmen platform cuma berisi `first_stage_ramdisk/system`
-(e2fsck, linker64, snapuserd, libs) tanpa `lib/modules`. Saat boot normal,
-bootloader hanya memuat fragmen platform, jadi first-stage init tidak memuat
-modul yang tercantum di `modules.load` (antara lain `mtk_dramc`, `mtk-scpsys`,
-`subpmic*`, `rtc-mt6397`). Android tetap boot karena driver inti built-in,
-tetapi suspend/deep sleep rusak. Pembanding `vendor_boot deepsleep work.img`
-menaruh `lib/modules` (212 `.ko`, vermagic 5.10.236) di fragmen platform.
+(e2fsck, linker64, snapuserd, libs) tanpa `lib/modules` dan tanpa fstab
+first-stage. Saat boot normal, bootloader hanya memuat fragmen platform, jadi
+first-stage init tidak memuat modul yang tercantum di `modules.load` (antara
+lain `mtk_dramc`, `mtk-scpsys`, `subpmic*`, `rtc-mt6397`, `mt6358_battery`,
+`bq25960_charger`). Android tetap boot karena driver inti built-in, tetapi
+suspend/deep sleep rusak. Modul recovery TWRP (5.10.226) juga beda build dari
+stock AOSP (5.10.236): 3 modul beda CRC `__versions` (`bq25960_charger.ko`,
+`ft3519t.ko`, `xiaomi.ko`) sehingga ditolak kernel bermodversions.
 
-Perbaikan: `tools/patch_platform.py` memindahkan `lib/` + `lib/modules/*`
-(215 `.ko` + `modules.load`, `modules.dep`, `modules.alias`,
-`modules.load.recovery`, `modules.softdep`) dari fragmen recovery ke fragmen
-platform. Isinya identik, tidak ada duplikasi, sehingga ukuran image tetap
-muat di partisi 64 MiB dan boot recovery tetap mendapat modul yang sama.
-Fstab stock `first_stage_ramdisk/system/etc/fstab.mt6789` sengaja **tidak**
-ditambahkan: urutan pencarian fstab TWRP membaca
-`/first_stage_ramdisk/system/etc/fstab.*` sebelum `/first_stage_ramdisk/fstab.*`,
-jadi file stock akan menutupi fstab TWRP yang sudah dipatch mi_ext.
+Pembanding `vendor_boot deepsleep work.img` menaruh di fragmen platform:
+`lib/modules` stock (212 `.ko` + `modules.load/dep/alias/softdep/
+modules.load.recovery`) dan `first_stage_ramdisk/system/etc/fstab.mt6789`
+stock. Payload itu disimpan di `tools/stock_platform.pack` (cpio lz4, 12 MB).
+
+Perbaikan (`tools/patch_platform.py`, mode `stock`): fragmen platform diisi
+payload stock dari pack + blok mi_ext (`nofail`) di fstab first-stage + modul
+ekstra TWRP (`flashlight.ko`, `flashlights-mt6789-o7.ko`,
+`mtk-afe-external.ko`); `lib/modules` dihapus dari fragmen recovery karena
+platform selalu dimuat (termasuk saat recovery). Tidak ada duplikasi, ukuran
+image tetap muat di partisi 64 MiB. Idempoten.
+
+Catatan: `move_modules()` (mode `move`, dipakai `repack_vendor_boot.py`) tetap
+ada untuk build dengan modul kernel custom / basis A17 (`--modules-from`).
 
 Cek manual:
 

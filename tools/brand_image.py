@@ -360,13 +360,14 @@ def main():
 
     log += apply_mi_ext(entries)
 
-    # Boot normal (Android/HyperOS) hanya memuat fragmen platform. Pindahkan
-    # lib/modules dari fragmen recovery ke platform supaya modul first-stage
-    # (mtk_dramc, mtk-scpsys, subpmic, rtc, ...) ikut ter-load dan deep sleep
-    # tidak rusak setelah flash recovery.
+    # Boot normal (Android/HyperOS) hanya memuat fragmen platform. Isi fragmen
+    # platform dengan payload stock (lib/modules stock 5.10.236 + fstab +
+    # fs tools) supaya modul first-stage (mtk_dramc, mtk-scpsys, subpmic, rtc,
+    # ...) ikut ter-load persis seperti vendor_boot AOSP -> deep sleep tidak
+    # rusak setelah flash recovery.
     import patch_platform as pp
     plat_entries = vbimg2.cpio_parse(decompress(plat["data"]))
-    log += pp.move_modules(plat_entries, entries)
+    log += pp.apply_stock(plat_entries, entries)
 
     # Pulihkan cmdline + bootconfig stock (deep sleep) di header vendor_boot.
     try:
