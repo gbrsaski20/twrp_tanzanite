@@ -199,9 +199,20 @@ def main():
                       "tidak ada di set baru, contoh: %s"
                       % (len(missing), ", ".join(missing[:5])))
 
+    # --- 2c. lib/modules ke fragmen platform -------------------------------
+    # Boot normal (Android/HyperOS) hanya memuat fragmen platform. Kalau
+    # lib/modules hanya ada di fragmen recovery, modul first-stage tidak
+    # ter-load saat boot ke sistem -> deep sleep 0%. Pindahkan (bukan
+    # duplikasi) supaya tetap muat di partisi vendor_boot 64 MiB.
+    import patch_platform as pp
+    for line in pp.move_modules(plat_entries, rec_entries):
+        print(line)
+    rec_idx = index(rec_entries)
+    plat_idx = index(plat_entries)
+
     # vermagic modul yang akhirnya dipakai (buat dicocokkan dengan `uname -r`)
     vm = {}
-    for e in rec_entries:
+    for e in plat_entries:
         if e["name"].startswith("lib/modules/") and e["name"].endswith(".ko"):
             i = e["body"].find(b"vermagic=")
             if i >= 0:
@@ -214,7 +225,7 @@ def main():
         print("             harus cocok dengan kernel di boot.img (`uname -r`)")
 
     # modul yang ada di TWRP tapi tidak ada di A17 (mis. mtk-afe-external.ko)
-    keep = [n for n in rec_idx if n.startswith("lib/modules/")
+    keep = [n for n in plat_idx if n.startswith("lib/modules/")
             and n not in {m["name"] for m in a17_mods}]
     for n in keep:
         print("  catatan: modul hanya-di-TWRP tetap dipakai: %s" % n)
@@ -323,6 +334,13 @@ def main():
         ok = ok and ds_ok
     except Exception as exc:  # noqa: BLE001
         print("deepsleep  : tidak bisa diverifikasi (%s)" % exc)
+    try:
+        pp_ok, pp_msg = pp.check_image(chk, decompress_fragment, vbimg2.cpio_parse)
+        print("platform   : %s (%s)" % ("OK" if pp_ok else "GAGAL", pp_msg))
+        ok = ok and pp_ok
+    except Exception as exc:  # noqa: BLE001
+        print("platform   : tidak bisa diverifikasi (%s)" % exc)
+        ok = False
     print("verifikasi : %s" % ("OK" if ok else "GAGAL"))
     return 0 if ok else 1
 

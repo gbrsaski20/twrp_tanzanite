@@ -444,6 +444,42 @@ python3 tools/patch_deepsleep.py --img vendor_boot_twrp_tanzanite.img
 python3 tools/patch_deepsleep.py --img vendor_boot_twrp_tanzanite.img --check
 ```
 
+### 10b. Akar masalah kedua: `lib/modules` tidak ada di fragmen platform
+
+Setelah cmdline + bootconfig dipulihkan, deep sleep masih 0% saat boot ke
+sistem. Penyebabnya struktur fragmen vendor_boot v4:
+
+| Fragmen | Type | Kapan dimuat |
+| --- | --- | --- |
+| platform | 1 | boot normal (Android/HyperOS) **dan** recovery |
+| recovery | 2 | hanya recovery |
+
+Image TWRP/OrangeFox hasil build menaruh seluruh rootfs **dan** `lib/modules`
+di fragmen recovery; fragmen platform cuma berisi `first_stage_ramdisk/system`
+(e2fsck, linker64, snapuserd, libs) tanpa `lib/modules`. Saat boot normal,
+bootloader hanya memuat fragmen platform, jadi first-stage init tidak memuat
+modul yang tercantum di `modules.load` (antara lain `mtk_dramc`, `mtk-scpsys`,
+`subpmic*`, `rtc-mt6397`). Android tetap boot karena driver inti built-in,
+tetapi suspend/deep sleep rusak. Pembanding `vendor_boot deepsleep work.img`
+menaruh `lib/modules` (212 `.ko`, vermagic 5.10.236) di fragmen platform.
+
+Perbaikan: `tools/patch_platform.py` memindahkan `lib/` + `lib/modules/*`
+(215 `.ko` + `modules.load`, `modules.dep`, `modules.alias`,
+`modules.load.recovery`, `modules.softdep`) dari fragmen recovery ke fragmen
+platform. Isinya identik, tidak ada duplikasi, sehingga ukuran image tetap
+muat di partisi 64 MiB dan boot recovery tetap mendapat modul yang sama.
+Fstab stock `first_stage_ramdisk/system/etc/fstab.mt6789` sengaja **tidak**
+ditambahkan: urutan pencarian fstab TWRP membaca
+`/first_stage_ramdisk/system/etc/fstab.*` sebelum `/first_stage_ramdisk/fstab.*`,
+jadi file stock akan menutupi fstab TWRP yang sudah dipatch mi_ext.
+
+Cek manual:
+
+```
+python3 tools/patch_platform.py --img vendor_boot_twrp_tanzanite.img --check
+# platform: OK (platform 215 .ko, recovery 0 .ko)
+```
+
 ## 11. mi_ext: first-stage fstab (pola OrangeFox emerald)
 
 Selain entri TWRP (`recovery.fstab` mount point `/mi_ext`, `twrp.flags`,

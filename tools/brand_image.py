@@ -360,6 +360,14 @@ def main():
 
     log += apply_mi_ext(entries)
 
+    # Boot normal (Android/HyperOS) hanya memuat fragmen platform. Pindahkan
+    # lib/modules dari fragmen recovery ke platform supaya modul first-stage
+    # (mtk_dramc, mtk-scpsys, subpmic, rtc, ...) ikut ter-load dan deep sleep
+    # tidak rusak setelah flash recovery.
+    import patch_platform as pp
+    plat_entries = vbimg2.cpio_parse(decompress(plat["data"]))
+    log += pp.move_modules(plat_entries, entries)
+
     # Pulihkan cmdline + bootconfig stock (deep sleep) di header vendor_boot.
     try:
         import patch_deepsleep as ds
@@ -373,7 +381,8 @@ def main():
         print("  %s" % l)
 
     frags = [
-        {"name": plat["name"], "type": plat["type"], "data": plat["data"]},
+        {"name": plat["name"], "type": plat["type"],
+         "data": vbimg2.lz4_legacy_compress(vbimg2.cpio_build(plat_entries), 9)},
         {"name": rec["name"], "type": rec["type"],
          "data": vbimg2.lz4_legacy_compress(vbimg2.cpio_build(entries), 9)},
     ]
@@ -394,6 +403,13 @@ def main():
         ok = ok and ds_ok
     except Exception as exc:  # noqa: BLE001
         print("deepsleep : tidak bisa diverifikasi (%s)" % exc)
+    try:
+        pp_ok, pp_msg = pp.check_image(chk, decompress, vbimg2.cpio_parse)
+        print("platform  : %s (%s)" % ("OK" if pp_ok else "GAGAL", pp_msg))
+        ok = ok and pp_ok
+    except Exception as exc:  # noqa: BLE001
+        print("platform  : tidak bisa diverifikasi (%s)" % exc)
+        ok = False
     return 0 if ok else 1
 
 
