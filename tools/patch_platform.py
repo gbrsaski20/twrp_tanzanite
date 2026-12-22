@@ -13,8 +13,7 @@ vendor_boot hasil build TWRP/OrangeFox menaruh seluruh rootfs + lib/modules di
 fragmen recovery. Fragmen platform-nya hanya berisi first_stage_ramdisk/system
 (e2fsck, linker64, snapuserd, libs) tanpa lib/modules, tanpa fstab first-stage.
 
-Saat boot normal ke Android, bootloader hanya memuat fragmen platform. Tanpa
-payload stock (lib/modules + fstab), first-stage init tidak memuat modul
+Tanpa payload stock (lib/modules 5.10.236), first-stage init tidak memuat modul
 first-stage yang tercantum di modules.load (mtk_dramc, mtk-scpsys, subpmic,
 rtc-mt6397, ...). Android tetap bisa boot karena driver inti built-in, tetapi
 suspend/deep sleep rusak (DevCheck: deep sleep 0%). Modul TWRP di fragmen
@@ -26,16 +25,26 @@ Pembanding: `vendor_boot deepsleep work.img` (AOSP recovery yang deep sleep-nya
 bekerja di beberapa ROM/kernel) menaruh lib/modules stock (212 .ko, 5.10.236)
 + first_stage_ramdisk/system/etc/fstab.mt6789 di fragmen platform.
 
+Temuan pstore (MTK tanzanite)
+-----------------------------
+Berbeda dengan asumsi awal (boot normal hanya memuat fragmen platform), pstore
+dari device membuktikan vendor_boot OFox dengan platform 24 entri tanpa fstab
+tetap berhasil mount semua partisi sampai `init second stage`. Artinya pada
+MTK tanzanite, bootloader/generic init juga memuat fragmen recovery saat boot
+normal, sehingga fstab first-stage yang aktif adalah
+`first_stage_ramdisk/fstab.mt6789` milik TWRP (sudah dipatch mi_ext & teruji).
+
 Perbaikan
 ---------
 Fragmen platform diisi payload stock dari `tools/stock_platform.pack`
-(cpio lz4: lib/modules/* stock + fsck.f2fs dkk + fstab.mt6789 stock):
+(cpio lz4: lib/modules/* stock + fsck.f2fs dkk), **tanpa** fstab stock:
 
   - lib/modules/* stock (212 .ko + modules.load/dep/alias/softdep/
     modules.load.recovery) -> modul first-stage persis seperti vendor_boot AOSP;
-  - first_stage_ramdisk/system/etc/fstab.mt6789 stock + blok mi_ext (nofail),
-    jadi boot normal memakai fstab stock dan HyperOS tetap bisa mount mi_ext;
   - fsck.f2fs / resize.f2fs / defrag.f2fs / dump.f2fs / linker_hwasan64 stock.
+  - fstab stock sengaja dilewati: menaruhnya di
+    `/first_stage_ramdisk/system/etc/fstab.mt6789` akan menimpa fstab TWRP
+    karena AOSP GetFstabPath() memeriksa path itu lebih dulu.
 
 Modul ekstra milik TWRP (flashlight.ko, flashlights-mt6789-o7.ko,
 mtk-afe-external.ko) ikut dipertahankan di platform. lib/modules dihapus dari
@@ -86,20 +95,6 @@ def _load_pack():
     return ents
 
 
-def _patched_stock_fstab(pack):
-    sys.path.insert(0, os.path.join(REPO, "mi_ext"))
-    try:
-        import patch_image_mi_ext as mi
-    except Exception:  # noqa: BLE001
-        mi = None
-    body = next(e["body"] for e in pack
-                if e["name"] == "first_stage_ramdisk/system/etc/fstab.mt6789")
-    text = body.decode("utf-8", "replace").replace("\r\n", "\n")
-    if mi is not None:
-        text = mi.patch_first_stage(text).replace("\r\n", "\n")
-    return text.encode()
-
-
 def _dir_entry(name):
     return {"name": name, "body": b"",
             "vals": [0, 0o40755, 0, 0, 1, 0, 0, 0, 0, 0, 0, len(name) + 1, 0]}
@@ -120,7 +115,6 @@ def apply_stock(plat_entries, rec_entries):
     log = []
     pack = _load_pack()
     pack_names = {e["name"] for e in pack}
-    stock_fstab = _patched_stock_fstab(pack)
 
     # entri non-payload milik TWRP platform (e2fsck, linker64, snapuserd, libs)
     keep = [e for e in plat_entries
@@ -147,12 +141,17 @@ def apply_stock(plat_entries, rec_entries):
         seen.add(e["name"])
         (dirs if _is_dir(e) else files).append(e)
 
+    # Fstab stock sengaja TIDAK disuntik ke platform: di MTK tanzanite bootloader
+    # memuat fragmen recovery juga saat boot normal, sehingga fstab first-stage
+    # tetap diambil dari `first_stage_ramdisk/fstab.mt6789` milik TWRP (sudah
+    # dipatch mi_ext & teruji mount semua partisi). Menaruh fstab stock di
+    # `/first_stage_ramdisk/system/etc/fstab.mt6789` akan menimpa fstab TWRP
+    # karena GetFstabPath() memeriksa path itu lebih dulu.
+    skip = {"first_stage_ramdisk/system/etc/fstab.mt6789",
+            "first_stage_ramdisk/system/etc"}
     for e in pack:
-        if e["name"] == "first_stage_ramdisk/system/etc/fstab.mt6789":
-            e = dict(e)
-            e["body"] = stock_fstab
-            e["vals"] = list(e["vals"])
-            e["vals"][6] = len(stock_fstab)
+        if e["name"] in skip:
+            continue
         push(e)
     for e in keep:
         push(e)
@@ -174,7 +173,7 @@ def apply_stock(plat_entries, rec_entries):
         drop_rec.add("lib")
     rec_entries[:] = [e for e in rec_entries if e["name"] not in drop_rec]
 
-    log.append("platform: payload stock (lib/modules %d .ko + fstab + fs tools)"
+    log.append("platform: payload stock (lib/modules %d .ko + fs tools, tanpa fstab)"
                % _ko_count([e for e in plat_entries if e["name"] in pack_names]))
     log.append("platform: modul ekstra TWRP: %s"
                % (", ".join(sorted(extras)) if extras else "-"))
@@ -228,8 +227,9 @@ def move_modules(plat_entries, rec_entries):
 # Verifikasi
 # ---------------------------------------------------------------------------
 def check_image(info, decompress, parse_cpio, mode="stock"):
-    """Verifikasi hasil: platform punya lib/modules (dan fstab utk mode stock),
-    recovery tidak punya lib/modules. Mengembalikan (ok, pesan)."""
+    """Verifikasi hasil: platform punya lib/modules stock, recovery tidak punya
+    lib/modules; mode stock juga cek absennya fstab stock di platform dan
+    keberadaan mi_ext di fstab recovery. Mengembalikan (ok, pesan)."""
     plat = rec = None
     for f in info["frags"]:
         if f["type"] == 2:
@@ -256,10 +256,16 @@ def check_image(info, decompress, parse_cpio, mode="stock"):
             if fn in pidx and p_idx.get(fn, {}).get("body") != pidx[fn]["body"]:
                 ok = False
                 notes.append("%s beda dari stock" % fn.rsplit("/", 1)[-1])
-        fs = p_idx.get("first_stage_ramdisk/system/etc/fstab.mt6789")
+        # Fstab stock sengaja tidak ada di platform (menimpa fstab TWRP via
+        # GetFstabPath). Fstab first-stage yang aktif ada di recovery & ber-mi_ext.
+        if "first_stage_ramdisk/system/etc/fstab.mt6789" in p_idx:
+            ok = False
+            notes.append("fstab stock di platform (bisa menimpa fstab TWRP)")
+        r_idx = {e["name"]: e for e in r_ents}
+        fs = r_idx.get("first_stage_ramdisk/fstab.mt6789")
         if fs is None or b"mi_ext" not in fs["body"]:
             ok = False
-            notes.append("fstab stock+mi_ext tidak ada")
+            notes.append("fstab recovery+mi_ext tidak ada")
     if r_mods:
         notes.append("recovery masih punya lib/modules")
     # kernel initramfs: entri dir harus ada sebelum file di bawahnya, tanpa duplikat

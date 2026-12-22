@@ -360,11 +360,12 @@ def main():
 
     log += apply_mi_ext(entries)
 
-    # Boot normal (Android/HyperOS) hanya memuat fragmen platform. Isi fragmen
-    # platform dengan payload stock (lib/modules stock 5.10.236 + fstab +
-    # fs tools) supaya modul first-stage (mtk_dramc, mtk-scpsys, subpmic, rtc,
-    # ...) ikut ter-load persis seperti vendor_boot AOSP -> deep sleep tidak
-    # rusak setelah flash recovery.
+    # Isi fragmen platform dengan payload stock (lib/modules stock 5.10.236 +
+    # fs tools, tanpa fstab) supaya modul first-stage (mtk_dramc, mtk-scpsys,
+    # subpmic, rtc, ...) ikut ter-load persis seperti vendor_boot AOSP ->
+    # deep sleep tidak rusak setelah flash recovery. Fstab stock sengaja tidak
+    # disuntik karena di MTK tanzanite fstab first-stage yang aktif tetap
+    # `first_stage_ramdisk/fstab.mt6789` milik recovery (sudah ber-mi_ext).
     import patch_platform as pp
     plat_entries = vbimg2.cpio_parse(decompress(plat["data"]))
     log += pp.apply_stock(plat_entries, entries)

@@ -458,25 +458,40 @@ struktur fragmen vendor_boot v4:
 Image TWRP/OrangeFox hasil build menaruh seluruh rootfs **dan** `lib/modules`
 di fragmen recovery; fragmen platform cuma berisi `first_stage_ramdisk/system`
 (e2fsck, linker64, snapuserd, libs) tanpa `lib/modules` dan tanpa fstab
-first-stage. Saat boot normal, bootloader hanya memuat fragmen platform, jadi
-first-stage init tidak memuat modul yang tercantum di `modules.load` (antara
-lain `mtk_dramc`, `mtk-scpsys`, `subpmic*`, `rtc-mt6397`, `mt6358_battery`,
-`bq25960_charger`). Android tetap boot karena driver inti built-in, tetapi
-suspend/deep sleep rusak. Modul recovery TWRP (5.10.226) juga beda build dari
-stock AOSP (5.10.236): 3 modul beda CRC `__versions` (`bq25960_charger.ko`,
-`ft3519t.ko`, `xiaomi.ko`) sehingga ditolak kernel bermodversions.
+first-stage. Tanpa `lib/modules` stock, first-stage init tidak memuat modul yang
+tercantum di `modules.load` (antara lain `mtk_dramc`, `mtk-scpsys`, `subpmic*`,
+`rtc-mt6397`, `mt6358_battery`, `bq25960_charger`). Android tetap boot karena
+driver inti built-in, tetapi suspend/deep sleep rusak. Modul recovery TWRP
+(5.10.226) juga beda build dari stock AOSP (5.10.236): 3 modul beda CRC
+`__versions` (`bq25960_charger.ko`, `ft3519t.ko`, `xiaomi.ko`) sehingga ditolak
+kernel bermodversions.
 
 Pembanding `vendor_boot deepsleep work.img` menaruh di fragmen platform:
 `lib/modules` stock (212 `.ko` + `modules.load/dep/alias/softdep/
 modules.load.recovery`) dan `first_stage_ramdisk/system/etc/fstab.mt6789`
 stock. Payload itu disimpan di `tools/stock_platform.pack` (cpio lz4, 12 MB).
 
+**Temuan pstore (MTK tanzanite):** asumsi awal bahwa boot normal hanya memuat
+fragmen platform terbukti keliru. `console-ramoops` dari device menunjukkan
+vendor_boot OFox dengan platform 24 entri tanpa fstab tetap berhasil mount
+semua partisi sampai `init second stage`. Jadi pada MTK tanzanite, bootloader /
+generic init juga memuat fragmen recovery saat boot normal, sehingga fstab
+first-stage yang aktif adalah `first_stage_ramdisk/fstab.mt6789` milik TWRP
+(sudah dipatch `mi_ext` & teruji). Menyuntik fstab stock ke
+`/first_stage_ramdisk/system/etc/fstab.mt6789` berbahaya karena AOSP
+`GetFstabPath()` memeriksa path itu lebih dulu dan akan menimpa fstab TWRP.
+
 Perbaikan (`tools/patch_platform.py`, mode `stock`): fragmen platform diisi
-payload stock dari pack + blok mi_ext (`nofail`) di fstab first-stage + modul
-ekstra TWRP (`flashlight.ko`, `flashlights-mt6789-o7.ko`,
-`mtk-afe-external.ko`); `lib/modules` dihapus dari fragmen recovery karena
-platform selalu dimuat (termasuk saat recovery). Tidak ada duplikasi, ukuran
-image tetap muat di partisi 64 MiB. Idempoten.
+`lib/modules` stock dari pack + fs tools stock + modul ekstra TWRP
+(`flashlight.ko`, `flashlights-mt6789-o7.ko`, `mtk-afe-external.ko`), **tanpa**
+fstab stock; `lib/modules` dihapus dari fragmen recovery karena platform selalu
+dimuat (termasuk saat recovery). Tidak ada duplikasi, ukuran image tetap muat
+di partisi 64 MiB. Idempoten.
+
+Catatan: pstore juga mengungkap non-boot pada build sebelumnya bukan berasal
+dari vendor_boot, melainkan kernel panic `millet_binder` / `millet_core`
+(`binder_sendmsg+0xb4`, `vold`) pada kernel
+`5.10.269-GrayRavens-Zenithed-Stable-KSUN` (stack KernelSU/millet).
 
 Catatan: `move_modules()` (mode `move`, dipakai `repack_vendor_boot.py`) tetap
 ada untuk build dengan modul kernel custom / basis A17 (`--modules-from`).
