@@ -269,9 +269,14 @@ def apply_mi_ext(entries):
         return ["mi_ext  : tidak relevan (image tanpa entri mi_ext)"]
 
     log = []
-    for name, fn in ((mi.FSTAB, mi.patch_fstab),
-                     (mi.FLAGS, mi.patch_flags),
-                     (mi.INITRC, mi.patch_init)):
+    targets = [(mi.FSTAB, mi.patch_fstab), (mi.FLAGS, mi.patch_flags)]
+    # First-stage fstab: pola OrangeFox emerald (mi_ext logical + bind /mi_ext)
+    for fs_name in (mi.FSTAGE, "first_stage_ramdisk/system/etc/fstab.mt6789"):
+        if fs_name in idx:
+            targets.append((fs_name, mi.patch_first_stage))
+            break
+    targets.append((mi.INITRC, mi.patch_init))
+    for name, fn in targets:
         e = idx.get(name)
         if e is None:
             log.append("mi_ext  : %-26s tidak ada, dilewati" % name)
@@ -355,6 +360,14 @@ def main():
 
     log += apply_mi_ext(entries)
 
+    # Pulihkan cmdline + bootconfig stock (deep sleep) di header vendor_boot.
+    try:
+        import patch_deepsleep as ds
+        log += ds.apply_deepsleep(info)
+    except Exception as exc:  # noqa: BLE001
+        log.append("deepsleep: gagal diterapkan (%s)" % exc)
+        raise
+
     print("image   : %s (%s)" % (args.image, flavour))
     for l in log:
         print("  %s" % l)
@@ -373,6 +386,14 @@ def main():
     ents = vbimg2.cpio_parse(decompress([f for f in chk["frags"] if f["type"] == 2][0]["data"]))
     ok = "TRAILER!!!" in {e["name"] for e in ents}
     print("verifikasi: %s (%d entri)" % ("OK" if ok else "GAGAL", len(ents)))
+    try:
+        import patch_deepsleep as ds
+        miss, miss_bc = ds.check_image(chk)
+        ds_ok = not miss and not miss_bc
+        print("deepsleep : %s" % ("OK" if ds_ok else "BELUM LENGKAP %s %s" % (miss, miss_bc)))
+        ok = ok and ds_ok
+    except Exception as exc:  # noqa: BLE001
+        print("deepsleep : tidak bisa diverifikasi (%s)" % exc)
     return 0 if ok else 1
 
 

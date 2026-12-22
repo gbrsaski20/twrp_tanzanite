@@ -286,6 +286,14 @@ def main():
     info["dtb"] = base["dtb"]
     info["bootconfig"] = base["bootconfig"]
 
+    # Pulihkan cmdline + bootconfig stock (deep sleep) di header vendor_boot.
+    try:
+        import patch_deepsleep as ds
+        for line in ds.apply_deepsleep(info):
+            print(line)
+    except Exception as exc:  # noqa: BLE001
+        sys.exit("GAGAL menerapkan patch deep sleep: %s" % exc)
+
     size = vbimg2.build_image(info, frags, args.out)
     print("\nhasil      : %s" % args.out)
     print("ukuran     : %d byte (%.2f MiB), partisi %d byte"
@@ -307,6 +315,14 @@ def main():
     if chk["dtb"] != base["dtb"]:
         print("verifikasi : DTB beda dari basis A17!")
         ok = False
+    try:
+        import patch_deepsleep as ds
+        miss, miss_bc = ds.check_image(chk)
+        ds_ok = not miss and not miss_bc
+        print("deepsleep  : %s" % ("OK" if ds_ok else "BELUM LENGKAP %s %s" % (miss, miss_bc)))
+        ok = ok and ds_ok
+    except Exception as exc:  # noqa: BLE001
+        print("deepsleep  : tidak bisa diverifikasi (%s)" % exc)
     print("verifikasi : %s" % ("OK" if ok else "GAGAL"))
     return 0 if ok else 1
 
