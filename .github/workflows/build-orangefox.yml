@@ -634,6 +634,24 @@ jobs:
             --image "$IMG_NAME" \
             --name "$BRAND_NAME" --url "$BRAND_URL"
 
+      # ------------------------------------------------------------------
+      # STEP 7c: Deep sleep fix (bq25960_suspend_noirq binary patch).
+      #
+      # Modul charger bq25960_abort suspend dengan -EBUSY ("Aborting suspend,
+      # an interrupt was detected while suspending"). Patch cbz w8 -> b di
+      # dalam bq25960_suspend_noirq (di semua fragmen ramdisk yang memuat
+      # modul itu) + pastikan cmdline/bootconfig deep-sleep lengkap.
+      # Menghasilkan image setara vendor_boot ..._bqpatch.img yang sudah
+      # terbukti deep sleep di Aetherium 5.10.260.
+      # ------------------------------------------------------------------
+      - name: Patch deep sleep (bq25960 module + cmdline)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check lz4
+          python3 tools/patch_bq_deepsleep.py --img "$IMG_NAME" --check && echo "already patched" || {
+            python3 tools/patch_bq_deepsleep.py --img "$IMG_NAME"
+            python3 tools/patch_bq_deepsleep.py --img "$IMG_NAME" --check
+          }
+
       - name: Upload OrangeFox image
         uses: actions/upload-artifact@v4
         with:

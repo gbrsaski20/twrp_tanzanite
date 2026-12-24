@@ -415,6 +415,16 @@ jobs:
             --name "$BRAND_NAME" --url "$BRAND_URL"
 
       # ------------------------------------------------------------------
+      # ------------------------------------------------------------------
+      # STEP 9c: Deep sleep fix (bq25960_suspend_noirq binary patch).
+      # Sama seperti bqpatch.img: driver tetap termuat tetapi selalu return 0
+      # di noirq supaya tidak abort suspend (-EBUSY).
+      # ------------------------------------------------------------------
+      - name: Patch deep sleep (bq25960 module + cmdline)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check lz4
+          python3 tools/patch_bq_deepsleep.py --img vendor_boot_twrp_tanzanite.img
+
       # STEP 10: Upload artifact
       # ------------------------------------------------------------------
       - name: Upload vendor_boot.img
