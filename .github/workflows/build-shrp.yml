@@ -89,7 +89,11 @@ jobs:
         run: |
           mkdir -p shrp-build/.repo/local_manifests
           cp -v local_manifests/tanzanite.xml shrp-build/.repo/local_manifests/tanzanite.xml
+          # SHRP remove-minimal.xml membuang external/gflags padahal
+          # snapuserd (libsnapshot) butuh libgflags -> tambah balik.
+          cp -v local_manifests/shrp.xml shrp-build/.repo/local_manifests/shrp.xml
           cat shrp-build/.repo/local_manifests/tanzanite.xml
+          cat shrp-build/.repo/local_manifests/shrp.xml
 
       - name: Sync source code
         run: |

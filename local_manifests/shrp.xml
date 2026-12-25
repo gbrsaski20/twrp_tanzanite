@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Local manifest tambahan untuk build SHRP (shrp-12.1) tanzanite.
+
+  SHRP/manifest remove-minimal.xml menghapus project platform/external/gflags,
+  padahal TeamWin system/core libsnapshot (snapuserd, dipakai recovery)
+  bergantung pada libgflags. Tanpa ini build gagal:
+      module snapuserd missing dependencies: libgflags
+  TWRP manifest tidak menghapus gflags, jadi TWRP lolos.
+
+  Local manifest diproses repo SETELAH manifest utama, sehingga project di
+  sini menimpa efek remove-minimal.xml.
+-->
+<manifest>
+    <project path="external/gflags" name="platform/external/gflags" groups="pdk" />
+</manifest>
