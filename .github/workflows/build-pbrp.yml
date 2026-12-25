@@ -135,7 +135,7 @@ jobs:
       - name: Patch device tree (battery fix)
         run: |
           set -e
-          DT=twrp-build/device/xiaomi/tanzanite
+          DT=pbrp-build/device/xiaomi/tanzanite
           if [ ! -f "$DT/BoardConfig.mk" ]; then
             echo "ERROR: device tree not found at $DT"
             exit 1
@@ -192,7 +192,7 @@ jobs:
 
           # The torch driver is not in modules.load.recovery by default.
           # Ask TWRP to load these two matching modules from the kernel tree.
-          KT=twrp-build/device/xiaomi/tanzanite-kernel
+          KT=pbrp-build/device/xiaomi/tanzanite-kernel
           MODDIR="$DT/recovery/root/lib/modules"
           for module in flashlight.ko flashlights-mt6789-o7.ko; do
             test -f "$KT/modules_ramdisk/$module" || { echo "ERROR: missing kernel module $module"; exit 1; }
@@ -223,7 +223,7 @@ jobs:
       - name: Patch device tree (A17 crypto)
         run: |
           set -e
-          DT=twrp-build/device/xiaomi/tanzanite
+          DT=pbrp-build/device/xiaomi/tanzanite
 
           # 1. fstab A17 (metadata encryption + FBE v2, persis dari vendor_boot A17)
           cp -v a17/fstab.mt6789 "$DT/recovery/root/first_stage_ramdisk/fstab.mt6789"
@@ -300,7 +300,7 @@ jobs:
       - name: Patch device tree (mi_ext HyperOS)
         run: |
           set -e
-          DT=twrp-build/device/xiaomi/tanzanite
+          DT=pbrp-build/device/xiaomi/tanzanite
           bash mi_ext/apply_mi_ext_fix.sh "$DT"
 
           echo "=== verifikasi mi_ext ==="
@@ -321,8 +321,8 @@ jobs:
       - name: Verify crypto init wiring
         run: |
           python3 tools/verify_crypto_rc.py \
-            --rc twrp-build/device/xiaomi/tanzanite/recovery/root/init.recovery.mt6789.rc \
-            --root twrp-build/device/xiaomi/tanzanite/recovery/root
+            --rc pbrp-build/device/xiaomi/tanzanite/recovery/root/init.recovery.mt6789.rc \
+            --root pbrp-build/device/xiaomi/tanzanite/recovery/root
 
       # ------------------------------------------------------------------
       # STEP 7: Setup build environment
