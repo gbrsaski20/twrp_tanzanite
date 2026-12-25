@@ -1,0 +1,396 @@
+name: Build PBRP vendor_boot (tanzanite)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '.github/workflows/build-pbrp.yml'
+
+permissions:
+  contents: write
+
+env:
+  PBRP_BRANCH: "android-12.1"
+  MANIFEST_URL: "https://github.com/PitchBlackRecoveryProject/manifest_pb.git"
+  DEVICE: "tanzanite"
+
+jobs:
+  build:
+    name: Build PBRP vendor_boot.img
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: false
+          swap-storage: false
+      - name: Show disk space before build
+        run: |
+          echo "=== Disk space ==="
+          df -h /
+          echo ""
+          echo "=== CPU / RAM ==="
+          nproc
+          free -h
+
+      # ------------------------------------------------------------------
+      # STEP 1: Checkout this repo (contains local_manifests/)
+      # ------------------------------------------------------------------
+      - name: Checkout build config
+        uses: actions/checkout@v4
+
+      # ------------------------------------------------------------------
+      # STEP 2: Install build dependencies
+      # ------------------------------------------------------------------
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            git gnupg flex bison gperf build-essential zip curl \
+            zlib1g-dev gcc-multilib g++-multilib libc6-dev-i386 \
+            lib32ncurses-dev libncurses5 libtinfo5 lib32z1-dev \
+            libssl-dev libelf1 libstdc++6 libxml2-utils xsltproc \
+            unzip rsync python3 python3-pip ccache jq bc bsdmainutils \
+            cpio imagemagick lz4 openjdk-17-jdk python-is-python3 \
+            libncurses-dev libreadline-dev libgl1-mesa-dev libwayland-dev
+
+      # ------------------------------------------------------------------
+      # STEP 3: Install repo tool
+      # ------------------------------------------------------------------
+      - name: Install repo tool
+        run: |
+          mkdir -p ${HOME}/bin
+          curl -sL https://storage.googleapis.com/git-repo-downloads/repo -o ${HOME}/bin/repo
+          chmod +x ${HOME}/bin/repo
+          echo "${HOME}/bin" >> ${GITHUB_PATH}
+
+      # ------------------------------------------------------------------
+      # STEP 4: Initialize TWRP source tree (shallow clone)
+      # ------------------------------------------------------------------
+      - name: Initialize PBRP manifest
+        run: |
+          mkdir -p pbrp-build
+          cd pbrp-build
+          repo init --depth=1 \
+            -u "${MANIFEST_URL}" \
+            -b "${PBRP_BRANCH}" \
+            -g default,-mips,-darwin,-notdefault
+
+      - name: Add local manifest for tanzanite
+        run: |
+          mkdir -p pbrp-build/.repo/local_manifests
+          cp -v local_manifests/tanzanite.xml pbrp-build/.repo/local_manifests/tanzanite.xml
+          cat pbrp-build/.repo/local_manifests/tanzanite.xml
+
+      - name: Sync source code
+        run: |
+          cd pbrp-build
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune || \
+          repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
+
+      # ------------------------------------------------------------------
+      # Tambah product PBRP (pb_tanzanite) di atas device tree TWRP puuuuh.
+      # ------------------------------------------------------------------
+      - name: Add pb_tanzanite product
+        run: |
+          set -e
+          DT=pbrp-build/device/xiaomi/tanzanite
+          test -f "$DT/device.mk"
+          cat > "$DT/pb_tanzanite.mk" <<'MK'
+          # PBRP product for tanzanite
+          PRODUCT_RELEASE_NAME := tanzanite
+          DEVICE_PATH := device/xiaomi/$(PRODUCT_RELEASE_NAME)
+
+          $(call inherit-product, $(DEVICE_PATH)/device.mk)
+          $(call inherit-product, vendor/pb/config/common.mk)
+
+          PB_CODE := tanzanite
+          PRODUCT_DEVICE := $(PRODUCT_RELEASE_NAME)
+          PRODUCT_NAME := pb_$(PRODUCT_RELEASE_NAME)
+          PRODUCT_BRAND := Redmi
+          PRODUCT_MODEL := 24117RN76O
+          PRODUCT_MANUFACTURER := xiaomi
+          MK
+
+          cat > "$DT/AndroidProducts.mk" <<'MK'
+          PRODUCT_MAKEFILES := \
+              $(LOCAL_DIR)/twrp_tanzanite.mk \
+              $(LOCAL_DIR)/pb_tanzanite.mk
+
+          COMMON_LUNCH_CHOICES := \
+              twrp_tanzanite-eng \
+              pb_tanzanite-eng
+          MK
+          cat "$DT/AndroidProducts.mk"
+          cat "$DT/pb_tanzanite.mk"
+
+      - name: Patch device tree (battery fix)
+        run: |
+          set -e
+          DT=twrp-build/device/xiaomi/tanzanite
+          if [ ! -f "$DT/BoardConfig.mk" ]; then
+            echo "ERROR: device tree not found at $DT"
+            exit 1
+          fi
+
+          # --- 1. ship the SOC daemon + OCV curve into the ramdisk ----------
+          mkdir -p "$DT/recovery/root/system/bin" "$DT/recovery/root/system/etc"
+          cp battfix/battfixd.sh "$DT/recovery/root/system/bin/battfixd.sh"
+          cp battfix/ocv.txt     "$DT/recovery/root/system/etc/battfix_ocv.txt"
+          chmod 0755 "$DT/recovery/root/system/bin/battfixd.sh"
+          chmod 0644 "$DT/recovery/root/system/etc/battfix_ocv.txt"
+          sh -n "$DT/recovery/root/system/bin/battfixd.sh"
+          echo "battfixd.sh syntax: OK"
+          ls -l "$DT/recovery/root/system/bin/battfixd.sh" "$DT/recovery/root/system/etc/battfix_ocv.txt"
+
+          # --- 2. start it at boot -----------------------------------------
+          RC="$DT/recovery/root/init.recovery.mt6789.rc"
+          if grep -q 'service battfix' "$RC"; then
+            echo "init service already present."
+          else
+            {
+              echo ''
+              echo '# battery gauge fix daemon (see battfix/battfixd.sh)'
+              echo 'on boot'
+              echo '    start battfix'
+              echo ''
+              echo 'service battfix /system/bin/sh /system/bin/battfixd.sh'
+              echo '    user root'
+              echo '    group root'
+              echo '    disabled'
+              echo '    seclabel u:r:recovery:s0'
+            } >> "$RC"
+          fi
+
+          echo "=== init rc tail ==="
+          tail -n 12 "$RC"
+
+          # --- 3. point TWRP at the tmpfs the daemon writes ----------------
+          if grep -q '^TW_CUSTOM_BATTERY_PATH' "$DT/BoardConfig.mk"; then
+            echo "battery path already set."
+          else
+            {
+              echo ''
+              echo '# --- battery fix: TWRP reads the SOC computed by battfixd.sh ---'
+              echo '# Setting TW_CUSTOM_BATTERY_PATH implicitly enables'
+              echo '# TW_USE_LEGACY_BATTERY_SERVICES (see Android.mk).'
+              echo 'TW_USE_LEGACY_BATTERY_SERVICES := true'
+              echo 'TW_CUSTOM_BATTERY_PATH := "/tmp/batt"'
+            } >> "$DT/BoardConfig.mk"
+          fi
+
+          # Visible build marker, so we can tell which image is flashed.
+          # variables.h concatenates: "3.7.1_12" TW_DEVICE_VERSION
+
+          # The torch driver is not in modules.load.recovery by default.
+          # Ask TWRP to load these two matching modules from the kernel tree.
+          KT=twrp-build/device/xiaomi/tanzanite-kernel
+          MODDIR="$DT/recovery/root/lib/modules"
+          for module in flashlight.ko flashlights-mt6789-o7.ko; do
+            test -f "$KT/modules_ramdisk/$module" || { echo "ERROR: missing kernel module $module"; exit 1; }
+            cp "$KT/modules_ramdisk/$module" "$MODDIR/$module"
+          done
+          if ! grep -q '^TW_LOAD_VENDOR_MODULES' "$DT/device.mk"; then
+            printf '\n# MT6789 flashlight core and device driver.\nTW_LOAD_VENDOR_MODULES := "flashlight.ko flashlights-mt6789-o7.ko"\n' >> "$DT/device.mk"
+          fi
+
+          echo "=== BoardConfig.mk tail ==="
+          tail -n 12 "$DT/BoardConfig.mk"
+          echo "=== flashlight module configuration ==="
+          grep -n 'TW_LOAD_VENDOR_MODULES' "$DT/device.mk"
+          ls -lh "$MODDIR/flashlight.ko" "$MODDIR/flashlights-mt6789-o7.ko"
+          echo "=== verification ==="
+          grep -n 'TW_USE_LEGACY_BATTERY_SERVICES\|TW_CUSTOM_BATTERY_PATH\|TW_DEVICE_VERSION' "$DT/BoardConfig.mk"
+
+      # ------------------------------------------------------------------
+      # STEP 6.6: Patch device tree - Android 17 (Halcyon) crypto support
+      # ------------------------------------------------------------------
+      # ROM Android 17 memakai:
+      #   - /data  : FBE v2 + inlinecrypt_optimized, keydirectory=/metadata/...
+      #   - keymint AIDL V3/V4 (vendor A17 punya keymint-V3-ndk-v35 / -V4-ndk)
+      #   - modul kernel dari build kernel A17 (mitee.ko/tee.ko wajib match)
+      # Tree upstream masih memakai fstab + flag era Android 14, sehingga
+      # /metadata tidak bisa dibuka -> /data gagal di-decrypt.
+      # ------------------------------------------------------------------
+      - name: Patch device tree (A17 crypto)
+        run: |
+          set -e
+          DT=twrp-build/device/xiaomi/tanzanite
+
+          # 1. fstab A17 (metadata encryption + FBE v2, persis dari vendor_boot A17)
+          cp -v a17/fstab.mt6789 "$DT/recovery/root/first_stage_ramdisk/fstab.mt6789"
+
+          # 2. init recovery: TAMBAH trigger keymint (AIDL) + service diagnostik.
+          #    Sengaja append, bukan timpa: rc di tree sudah dipatch untuk
+          #    battfix dan flashlight.
+          RC="$DT/recovery/root/init.recovery.mt6789.rc"
+          if grep -q 'A17 crypto overlay' "$RC"; then
+            echo "fragmen init A17 sudah ada."
+          else
+            {
+              echo ''
+              echo '# --- A17 crypto overlay (a17/init.append.rc) ---'
+              cat a17/init.append.rc
+            } >> "$RC"
+          fi
+
+          # Nama service di rc tree salah: dideklarasikan `gatekeeper-1-0`
+          # tetapi di-start sebagai `vendor.gatekeeper-1-0` (nama gaya AOSP).
+          # Init tidak menemukan service itu -> gatekeeper tidak pernah jalan ->
+          # "Failed to decrypt user 0". Perbaiki namanya di rc tree.
+          sed -i 's/start vendor\.gatekeeper-1-0/start gatekeeper-1-0/g; s/stop vendor\.gatekeeper-1-0/stop gatekeeper-1-0/g' "$RC"
+          grep -n 'gatekeeper-1-0' "$RC"
+
+          # 3. daemon diagnostik kripto + formatter manual
+          mkdir -p "$DT/recovery/root/system/bin"
+          for s in crypto-diag.sh crypto-hal-start.sh format-data.sh pstore-dump.sh; do
+            cp -v "a17/root/system/bin/$s" "$DT/recovery/root/system/bin/$s"
+            chmod 0755 "$DT/recovery/root/system/bin/$s"
+            sh -n "$DT/recovery/root/system/bin/$s"
+            echo "$s syntax: OK"
+          done
+
+          # 4. flag BoardConfig khusus A17
+          if grep -q 'A17 crypto' "$DT/BoardConfig.mk"; then
+            echo "flag A17 sudah ada."
+          else
+            printf '\n# --- A17 crypto (lihat a17/boardconfig-a17.mk) ---\n' >> "$DT/BoardConfig.mk"
+            cat a17/boardconfig-a17.mk >> "$DT/BoardConfig.mk"
+          fi
+
+          # 5. kalau stack TEE A17 sudah di-pull (tools/pull_a17_stack.sh),
+          #    pakai itu untuk menggantikan prebuilt era A14 di ramdisk.
+          if [ -d a17/prebuilt/vendor ] && [ -n "$(ls -A a17/prebuilt/vendor 2>/dev/null)" ]; then
+            echo "=== memakai stack TEE/keymint dari ROM A17 ==="
+            cp -rv a17/prebuilt/vendor/. "$DT/recovery/root/vendor/"
+            ls -l "$DT/recovery/root/vendor/bin/hw/"
+          else
+            echo "catatan: a17/prebuilt/vendor kosong - masih memakai prebuilt A14."
+            echo "         Jalankan tools/pull_a17_stack.sh dari TWRP untuk melengkapinya."
+          fi
+
+
+          echo "=== verifikasi ==="
+          grep -n 'TW_INCLUDE_FBE_METADATA_DECRYPT\|TW_USE_FSCRYPT_POLICY\|TW_FORCE_KEYMASTER_VER\|TW_DEVICE_VERSION' "$DT/BoardConfig.mk"
+          head -3 "$DT/recovery/root/first_stage_ramdisk/fstab.mt6789"
+          grep -n 'crypto-diag\|servicemanager.ready' "$DT/recovery/root/init.recovery.mt6789.rc"
+
+      # ------------------------------------------------------------------
+      # STEP 6c: Patch device tree (mi_ext HyperOS).
+      #
+      # mi_ext BUKAN partisi fisik. Di HyperOS 3 (OS3.0.305.0.WOGMIXM)
+      # images/ tidak punya mi_ext.img dan flash_all.sh hanya menulis `super`:
+      # mi_ext adalah partisi logical di dalam super (mi_ext_a / mi_ext_b).
+      #
+      # TWRP menurunkan nama partisi logical dari MOUNT POINT
+      # (Get_Bare_Partition_Name). Entri fstab "/mnt/vendor/mi_ext" membuat
+      # TWRP mencari "mnt/vendor/mi_ext_a" -> mapping gagal -> partisi
+      # dibuang dari daftar -> mi_ext tidak bisa di-mount, di-backup, atau
+      # di-flash. Patch ini memindahkan mount point ke /mi_ext (sama dengan
+      # bind mount HyperOS) dan menambah entri twrp.flags + tool diagnostik.
+      # ------------------------------------------------------------------
+      - name: Patch device tree (mi_ext HyperOS)
+        run: |
+          set -e
+          DT=twrp-build/device/xiaomi/tanzanite
+          bash mi_ext/apply_mi_ext_fix.sh "$DT"
+
+          echo "=== verifikasi mi_ext ==="
+          grep -n 'mi_ext' "$DT/recovery/root/system/etc/recovery.fstab"
+          grep -n 'mi_ext' "$DT/recovery/root/system/etc/twrp.flags"
+          grep -n 'mi_ext_boot' "$DT/recovery/root/init.recovery.mt6789.rc"
+          sh -n "$DT/recovery/root/system/bin/mi_ext-tool.sh" && echo "mi_ext-tool.sh syntax: OK"
+
+      # ------------------------------------------------------------------
+      # STEP 6b: Verifikasi wiring init kripto.
+      #
+      # Menangkap bug kelas "start <service>" yang menunjuk service yang tidak
+      # pernah dideklarasikan. Contoh nyata: rc memakai `start
+      # vendor.gatekeeper-1-0` padahal service-nya bernama `gatekeeper-1-0`,
+      # jadi gatekeeper tidak pernah jalan dan dekripsi user 0 selalu gagal
+      # ("Failed to decrypt user 0") walaupun keymint sehat.
+      # ------------------------------------------------------------------
+      - name: Verify crypto init wiring
+        run: |
+          python3 tools/verify_crypto_rc.py \
+            --rc twrp-build/device/xiaomi/tanzanite/recovery/root/init.recovery.mt6789.rc \
+            --root twrp-build/device/xiaomi/tanzanite/recovery/root
+
+      # ------------------------------------------------------------------
+      # STEP 7: Setup build environment
+      # ------------------------------------------------------------------
+      - name: Build PBRP vendor_boot image
+        run: |
+          cd pbrp-build
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export ALLOW_MISSING_DEPENDENCIES_ON_RECOVERY=true
+          export LC_ALL="C.UTF-8"
+          source build/envsetup.sh
+          lunch pb_${DEVICE}-eng
+          mka vendorbootimage -j$(nproc --all)
+
+      - name: Locate output image
+        run: |
+          cd pbrp-build
+          OUTPUT_IMG=$(find out/target/product -name "vendor_boot.img" -type f 2>/dev/null | head -1)
+          if [ -z "${OUTPUT_IMG}" ]; then
+            echo "ERROR: vendor_boot.img not found!"
+            find out -name "*.img" -type f 2>/dev/null | head -40
+            exit 1
+          fi
+          echo "Found: ${OUTPUT_IMG} ($(ls -lh ${OUTPUT_IMG} | awk '{print $5}'))"
+          cp "${OUTPUT_IMG}" ../vendor_boot_pbrp_tanzanite.img
+
+      - name: Patch deep sleep (bq25960 module + cmdline)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check lz4
+          python3 tools/patch_bq_deepsleep.py --img vendor_boot_pbrp_tanzanite.img
+          python3 tools/patch_bq_deepsleep.py --img vendor_boot_pbrp_tanzanite.img --check
+
+      - name: Upload vendor_boot_pbrp_tanzanite.img
+        uses: actions/upload-artifact@v4
+        with:
+          name: vendor_boot_pbrp_tanzanite
+          path: vendor_boot_pbrp_tanzanite.img
+          retention-days: 30
+          compression-level: 0
+
+      - name: Create release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pbrp-tanzanite-${{ github.run_number }}
+          name: PBRP tanzanite Build #${{ github.run_number }}
+          body: |
+            ## PBRP vendor_boot.img for Xiaomi Redmi Note 14 4G (tanzanite)
+
+            **Recovery:** Pitch Black Recovery Project (PBRP v4.0, branch `android-12.1`)
+            **Device:** Xiaomi Redmi Note 14 4G (MT6789 / Helio G99 Ultra)
+            **Recovery type:** vendor_boot (V4 header)
+            **Build date:** ${{ github.event.head_commit.timestamp || github.run_started_at }}
+
+            ### Flash instructions:
+            ```
+            fastboot flash vendor_boot vendor_boot_pbrp_tanzanite.img
+            fastboot reboot recovery
+            ```
+
+            ### Included patches:
+            - Battery gauge fix (`battfixd.sh` OCV userspace + `TW_CUSTOM_BATTERY_PATH`)
+            - Android 17 crypto support (metadata encryption + keymint/gatekeeper rc fix)
+            - `mi_ext` HyperOS patch
+            - Deep sleep fix: `bq25960_charger.ko` `bq25960_suspend_noirq` patched + deep sleep cmdline/bootconfig
+          files: |
+            vendor_boot_pbrp_tanzanite.img
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
