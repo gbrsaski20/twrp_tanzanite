@@ -98,6 +98,25 @@ jobs:
           repo sync -c -j$(nproc --all) --force-sync --no-clone-bundle --no-tags --optimized-fetch --prune
 
       # ------------------------------------------------------------------
+      # STEP 5a: Fix shebang roomservice.py.
+      #
+      # envsetup.sh memanggil vendor/shrp/build/tools/roomservice.py saat
+      # lunch. Shebang-nya masih `#!/usr/bin/env python2.7`, padahal runner
+      # hanya punya python3 -> lunch gagal dengan
+      # "/usr/bin/env: 'python2.7': No such file or directory" (exit 127).
+      # Kode roomservice.py sendiri sudah python3-compatible (ada fallback
+      # import urllib), jadi cukup ganti shebang-nya.
+      # ------------------------------------------------------------------
+      - name: Fix roomservice shebang (python2.7 -> python3)
+        run: |
+          set -e
+          RS=shrp-build/vendor/shrp/build/tools/roomservice.py
+          test -f "$RS"
+          sed -i '1s|^#!/usr/bin/env python2.7$|#!/usr/bin/env python3|' "$RS"
+          head -1 "$RS"
+          python3 -c "import ast;ast.parse(open('$RS',encoding='utf-8').read())" && echo "roomservice.py: python3 parse OK"
+
+      # ------------------------------------------------------------------
       # STEP 5b: Configure SHRP (BoardConfig).
       #
       # Device tree puuuuh sudah inherit vendor/twrp/config/common.mk dan
