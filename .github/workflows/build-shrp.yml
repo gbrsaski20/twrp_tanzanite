@@ -117,6 +117,29 @@ jobs:
           python3 -c "import ast;ast.parse(open('$RS',encoding='utf-8').read())" && echo "roomservice.py: python3 parse OK"
 
       # ------------------------------------------------------------------
+      # STEP 5a2: Tambah libfscrypttwrp (hilang di fork SHRP).
+      #
+      # TeamWin/android_system_core fs_mgr/Android.bp mewajibkan
+      # whole_static_libs "libfscrypttwrp". Modul itu didefinisikan di
+      # vendor/twrp/libfscrypt (repo TeamWin/android_vendor_twrp), tetapi
+      # fork SHRP/android_vendor_twrp (v3_12) TIDAK punya direktori itu.
+      # Akibatnya build gagal: "module libfs_mgr missing dependencies:
+      # libfscrypttwrp". Salin modulnya dari TeamWin vendor_twrp.
+      # ------------------------------------------------------------------
+      - name: Add libfscrypttwrp (from TeamWin vendor_twrp)
+        run: |
+          set -e
+          if [ -d shrp-build/vendor/twrp/libfscrypt ]; then
+            echo "libfscrypt sudah ada."
+          else
+            git clone --depth 1 -b android-12.1 \
+              https://github.com/TeamWin/android_vendor_twrp.git /tmp/tw-vendor-twrp
+            cp -r /tmp/tw-vendor-twrp/libfscrypt shrp-build/vendor/twrp/libfscrypt
+          fi
+          ls -la shrp-build/vendor/twrp/libfscrypt
+          grep -n 'name: "libfscrypttwrp"' shrp-build/vendor/twrp/libfscrypt/Android.bp
+
+      # ------------------------------------------------------------------
       # STEP 5b: Configure SHRP (BoardConfig).
       #
       # Device tree puuuuh sudah inherit vendor/twrp/config/common.mk dan
